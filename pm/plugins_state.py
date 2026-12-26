@@ -158,3 +158,19 @@ def _provider_from_config(home: Path, config: dict[str, Any], *, installing: Pat
     name = provider.strip()
     return name if (_is_directory(home / "plugins" / name) or
                     (installing is not None and (home / "plugins" / name).resolve() == installing.resolve())) else None
+
+
+def plugin_spellings(plugin_dir: Path, key: str | None = None) -> set[str]:
+    """Every name a plugins list may use for this plugin: the selection key and its bare leaf, the
+    directory name and the manifest ``name:``. Read from the plugin itself, so it holds in any home."""
+    from pm.plugin_declarations import native_manifest_file, read_native_manifest
+
+    names = {plugin_dir.name} | ({key, key.rsplit("/", 1)[-1]} if key else set())
+    try:
+        manifest_file = native_manifest_file(plugin_dir)
+        if manifest_file is not None:
+            names.add(str(read_native_manifest(manifest_file).get("name") or ""))
+    except ValueError:
+        pass  # no readable manifest: the other spellings still hold
+    names.discard("")
+    return names

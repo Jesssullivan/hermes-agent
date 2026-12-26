@@ -69,6 +69,26 @@ def _safe_next_target(request: Request) -> str:
     return quote(f"{path}?{query}" if query else path, safe="")
 
 
+#: ``Sec-Fetch-Site`` verdicts naming a request another page made. ``same-site`` is a sibling
+#: (another port or subdomain) that ``SameSite=Lax`` still sends the session cookies from.
+_OTHER_PAGE_FETCH_SITES = frozenset({"same-site", "cross-site"})
+#: GET routes that run git with revisions taken from the query string: a cookie request to them
+#: that the browser says another page made is refused.
+_OTHER_PAGE_REFUSED_READS = frozenset({"/api/git/review/list", "/api/git/review/diff", "/api/git/review/rev-parse"})
+
+
+def _other_page_read_refusal(request: Request) -> Response | None:
+    """The 403 for a cookie read of a git review route from another page, or ``None``. Pages cannot
+    set ``Sec-Fetch-Site`` and the browser computes it against the URL it addressed. A request
+    without Fetch Metadata (a non-browser client) is not judged."""
+    if request.url.path in _OTHER_PAGE_REFUSED_READS and any(
+            value.strip().lower() in _OTHER_PAGE_FETCH_SITES
+            for value in request.headers.getlist("sec-fetch-site")):
+        return JSONResponse(status_code=403, content={
+            "detail": "Cookie-authenticated git review reads must come from this dashboard's own page."})
+    return None
+
+
 def _unauth_response(request: Request, *, reason: str) -> Response:
     """API routes -> 401 JSON with ``login_url``; HTML routes -> 302 -> /login. fetch() follows a
     302 opaquely into the cross-origin OAuth dance, so API routes never get redirects; the SPA's
@@ -189,6 +209,9 @@ async def gated_auth_middleware(
         # No session at all: try the silent portal bounce before /login.
         auto = _auto_sso_response(request)
         return auto if auto is not None else _unauth_response(request, reason="no_cookie")
+    refusal = _other_page_read_refusal(request)
+    if refusal is not None:
+        return refusal
     # An absent AT with a present RT is the COMMON expiry case (the AT cookie's Max-Age tracks
     # the token TTL, so the browser evicts it first) — skip straight to refresh.
     session = None
