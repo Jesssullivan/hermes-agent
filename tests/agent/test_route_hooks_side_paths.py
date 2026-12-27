@@ -175,7 +175,7 @@ class TestCliWalker:
 
 
 def _side_authority(resident=None):
-    authority = SimpleNamespace(runner=SimpleNamespace(_cached_agent_for=lambda _key: resident), db=None,
+    authority = SimpleNamespace(runner=SimpleNamespace(_cached_agent_for=lambda _key: resident), persistence=None,
                                 sessions={}, profile_id="p")
     return authority
 
@@ -477,8 +477,8 @@ class TestSideQuestionFork:
 
     def _fork(self, parent, task_cfg=None):
         from agent.background_review import build_cache_parity_fork
-        with patch("model_tools.get_tool_definitions", return_value=[]), \
-                patch("model_tools.check_toolset_requirements", return_value={}), \
+        with patch("tools.schemas.get_tool_definitions", return_value=[]), \
+                patch("tools.schemas.check_toolset_requirements", return_value={}), \
                 patch("agent.process_bootstrap.OpenAI"):
             return build_cache_parity_fork(parent, task_cfg, max_iterations=2, write_origin="side_question")[0]
 
@@ -587,7 +587,7 @@ class TestTuiBtw:
         authority = SimpleNamespace(sessions={"s": live}, pending_stops={}, adopted={}, agent=lambda _ref: resident)
         runner = SimpleNamespace(_running_agents={}, session_authority=authority, _persist_active_agents=lambda: None)
         authority.runner = runner
-        monkeypatch.setattr(session_tui_side, "_admit", lambda *_: (live, SimpleNamespace(platform="tui"), "why?", "btw_x"))
+        monkeypatch.setattr(session_tui_side, "_admit", lambda *_, **_kw: (live, SimpleNamespace(platform="tui"), "why?", "btw_x"))
         monkeypatch.setattr(session_tui_side, "_side_scope", lambda *_: contextlib.nullcontext())
         monkeypatch.setattr(session_tui_side, "_resolve_runtime", resolve)
         monkeypatch.setattr("agent.side_question.answer_side_question", answer)

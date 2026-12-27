@@ -46,8 +46,8 @@ def _fresh_route_scope():
 
 def _make_agent(fallback_model):
     with (
-        patch("model_tools.get_tool_definitions", return_value=[]),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=[]),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         agent = AIAgent(
@@ -295,7 +295,7 @@ class TestResolutionTime:
     def _resolver(**kw):
         if kw.get("requested") == "anthropic":
             raise AuthError("primary quota exhausted")
-        return {"provider": kw["requested"], "api_key": "k"}
+        return {"provider": kw["requested"], "api_key": "fixture-key", "base_url": "https://fb.example/v1"}
 
     def test_required_entry_is_skipped_with_no_plugin(self, hooks, monkeypatch):
         monkeypatch.setattr("hermes_cli.runtime_provider.resolve_runtime_provider", self._resolver)
@@ -361,6 +361,15 @@ class TestRoutesExhausted:
         assert event["reason"] == "rate_limit" and event["reset_in_seconds"] == 3600
         assert event["route"] == {"provider": "openai", "model": "gpt-4o"}
         assert "messages" not in event  # values-free: routes, labels and timing only
+
+    def test_an_expired_reset_is_not_reported(self, hooks):
+        events = []
+        hooks["on_routes_exhausted"] = [lambda **kw: events.append(kw)]
+        classified = SimpleNamespace(reason=FailoverReason.rate_limit, retryable=True,
+                                     error_context={"reset_at": time.time() - 60})
+        route_hooks.routes_exhausted(self._exhausted_agent(), {"final_response": "default"},
+                                     classified=classified, provider="openai", model="gpt-4o")
+        assert events[0]["reset_at"] is None and events[0]["reset_in_seconds"] is None
 
     def test_no_reply_keeps_the_copy_and_still_marks_the_event(self, hooks):
         hooks["on_routes_exhausted"] = [lambda **_kw: None]
@@ -621,7 +630,7 @@ class TestResolutionTimeAgent:
         def resolve(provider, model=None, **_kw):
             return (None, None) if provider == "anthropic" else _client_for(provider, model)
 
-        agent = SimpleNamespace(provider="anthropic", requested_provider="anthropic", model="opus",
+        agent = SimpleNamespace(provider="anthropic", requested_provider="anthropic", model="opus", base_url="",
                                 api_mode="chat_completions", _fallback_activated=False)
         with patch("agent.auxiliary_client.resolve_provider_client", side_effect=resolve):
             kwargs = _routed_client_kwargs(agent, [{**HOSTED, "route_custody": "required"}, LOCAL], None)

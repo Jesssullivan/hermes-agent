@@ -1514,16 +1514,21 @@ def _marked_route_origins() -> frozenset[tuple[str, str, int]]:
     return frozenset(origin for origin in origins if origin[1])
 
 
+# Kimi Code's host (``plugins/model-providers/kimi-coding``) and the Copilot API host of each plan (the
+# provider is a plugin outside this tree, so the host its token exchange returned is not readable here).
+_KIMI_CODE_BASE_URL = "https://api.kimi.com/coding"
+_COPILOT_PLAN_API_URLS = ("https://api.individual.githubcopilot.com", "https://api.business.githubcopilot.com",
+                          "https://api.enterprise.githubcopilot.com")
+
+
 def _key_selected_endpoints(forms: frozenset[str]) -> list[str]:
-    """Endpoints a provider's base URL resolver can pick from its key instead of the registry default
-    (``hermes_cli.auth._API_KEY_BASE_URL_RESOLVERS``): Kimi Code for an ``sk-kimi-`` key, each Z.AI
-    region the probe can select, and the Copilot API host the token exchange names: each plan's host and
-    every host an exchange in this process returned."""
-    from hermes_cli.auth_zai_kimi import KIMI_CODE_BASE_URL, ZAI_ENDPOINTS
-    urls = [KIMI_CODE_BASE_URL] if forms & {"kimi-coding", "kimi-coding-cn"} else []
+    """Endpoints a provider profile's ``runtime_base_url`` can pick from its key instead of the registry
+    default: Kimi Code for an ``sk-kimi-`` key, each Z.AI region the probe can select, and the Copilot
+    API host of each plan."""
+    from hermes_cli.auth_zai_kimi import ZAI_ENDPOINTS
+    urls = [_KIMI_CODE_BASE_URL] if forms & {"kimi-coding", "kimi-coding-cn"} else []
     if "copilot" in forms:
-        from hermes_cli.copilot_auth import COPILOT_PLAN_API_URLS, exchanged_api_urls
-        urls += [*COPILOT_PLAN_API_URLS, *exchanged_api_urls()]
+        urls += _COPILOT_PLAN_API_URLS
     return urls + ([endpoint[1] for endpoint in ZAI_ENDPOINTS] if "zai" in forms else [])
 
 
@@ -1613,7 +1618,9 @@ def routes_exhausted(agent: Any, result: dict[str, Any], *, classified: Any, pro
         return result
     context = getattr(classified, "error_context", None) or {}
     reset_at = context.get("reset_at") if isinstance(context, Mapping) else None
-    reset_at = float(reset_at) if isinstance(reset_at, (int, float)) and not isinstance(reset_at, bool) else None
+    # An expired instant stays in the error context for diagnostics. It is no time to come back at.
+    reset_at = (float(reset_at) if isinstance(reset_at, (int, float)) and not isinstance(reset_at, bool)
+                and reset_at > time.time() else None)
     reason = getattr(getattr(classified, "reason", None), "value", "") or ""
     return _fire_routes_exhausted(agent, result, reason=str(reason), retryable=bool(getattr(classified, "retryable", False)),
                                   reset_at=reset_at, provider=provider, model=model, delivered=delivered)

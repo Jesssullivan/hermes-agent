@@ -21,15 +21,16 @@ import pytest
 from agent import auxiliary_client as aux
 from agent import route_hooks
 from agent.message_metadata import stamp_data_use
+from hermes_cli.auth_constants import AuthError
 from hermes_cli.plugins import PluginManager
-from tools import delegate_tool
+from agent.subagents import spawn as delegate_tool
 from tools.connectors.data_use import collect_data_use
 
 HOSTED = {"provider": "openrouter", "model": "gpt-4o"}
 REQUIRED = {**HOSTED, "route_custody": "required"}
 RECORD = route_hooks.resolution_record(REQUIRED, {"provider": "openrouter"}, model="gpt-4o")
 TOOL_DATA = "acme:client-raw"
-HOOKS_DOC = Path(__file__).parents[2] / "website/docs/user-guide/features/hooks.md"
+HOOKS_DOC = Path(__file__).parents[2] / "apps/docs/content/en/user-guide/features/hooks.md"
 
 
 @pytest.fixture
@@ -73,7 +74,7 @@ def _skip_all(asked):
     return custody
 
 
-def _child_built_by_delegation(parent, *, provider="openrouter", model="gpt-4o"):
+def _child_built_by_delegation(parent, *, provider="openrouter", model="gpt-4o", **overrides):
     """``_build_child_agent`` end to end, with the agent class and config replaced."""
     child = _agent(provider=provider, model=model, session_id="s-child")
     parent.base_url, parent._client_kwargs = "https://example.invalid/v1", {}
@@ -82,13 +83,13 @@ def _child_built_by_delegation(parent, *, provider="openrouter", model="gpt-4o")
     runtime = {"provider": provider, "model": model, "base_url": parent.base_url}
     with patch("run_agent.AIAgent", return_value=child), \
             patch.object(delegate_tool, "_resolve_child_runtime", return_value=runtime), \
-            patch.object(delegate_tool, "_load_config", return_value={}), \
+            patch.object(delegate_tool.delegate_tool_config, "_load_config", return_value={}), \
             patch.object(delegate_tool, "_open_child_session_db", return_value=None), \
             patch.object(delegate_tool, "_resolve_child_credential_pool", return_value=None), \
             patch.object(delegate_tool, "_attach_child"):
         built = delegate_tool._build_child_agent(
             task_index=0, goal="g", context=None, toolsets=None, model=None, max_iterations=1, task_count=1,
-            parent_agent=parent)
+            parent_agent=parent, **overrides)
     assert built is child
     return child
 
@@ -116,6 +117,32 @@ class TestDelegatedChildRoute:
         child = _child_built_by_delegation(_parent_on_entry())
         with pytest.raises(route_hooks.RouteCustodyRefused):
             route_hooks.begin_turn(child, messages=[], turn_id="t1")
+
+    def test_a_child_on_a_delegation_fallback_is_checked_as_that_entry(self, hooks):
+        """``delegation.fallback_providers`` picks the route, so the child binds that entry, not the parent's."""
+        from agent.subagents import config
+
+        hooks["route_custody"] = [lambda phase, **_kw: {"action": "allow"} if phase == "resolve" else None]
+
+        def resolve(**kw):
+            if kw["requested"] == "anthropic":
+                raise AuthError("expired")
+            return {"provider": "openrouter", "api_key": "backup-key", "base_url": "https://u.example/v1"}
+
+        values = {"provider": "anthropic", "model": "claude-opus-4", "base_url": "", "fallback_providers": [REQUIRED]}
+        with patch("hermes_cli.runtime_provider.resolve_runtime_provider", side_effect=resolve):
+            creds = config._runtime_provider_credentials(values, None)
+        overrides = delegate_tool._credential_overrides(creds, {})
+        assert overrides["override_route_entry"]["route_custody"] == "required"
+        child = _child_built_by_delegation(_agent(), override_route_entry=overrides["override_route_entry"])
+        with pytest.raises(route_hooks.RouteCustodyRefused):  # a required entry needs an explicit allow at its turn
+            route_hooks.begin_turn(child, messages=[{"role": "user", "content": "g"}], turn_id="t1")
+
+    def test_a_primary_delegation_route_carries_no_entry(self, hooks):
+        from agent.subagents import config
+        assert "route_entry" not in config.with_route_entry({"provider": "zai"}, None, {})
+        assert "override_route_entry" not in delegate_tool._credential_overrides(
+            {"provider": "zai", "base_url": "u", "api_key": "k", "api_mode": ""}, {})
 
     def test_the_child_reads_the_parents_data_use_and_labels(self, hooks):
         asked = []
@@ -170,7 +197,7 @@ def _run_child(parent, child):
     run.attach_worktree.return_value = entry
     with patch.object(delegate_tool, "_ChildRun", return_value=run), \
             patch.object(delegate_tool, "_lease_child_credential", return_value=(None, None)), \
-            patch.object(delegate_tool, "_start_heartbeat", return_value=MagicMock()), \
+            patch.object(delegate_tool, "_Heartbeat", return_value=MagicMock()), \
             patch.object(delegate_tool, "_register_child", return_value=None), \
             patch.object(delegate_tool, "_validate_child_output_schema", return_value=None), \
             patch.object(delegate_tool, "_merge_late_steer"), \
@@ -205,7 +232,7 @@ class TestChildDataUseReachesParent:
         run.await_child.side_effect = RuntimeError("boom")
         with patch.object(delegate_tool, "_ChildRun", return_value=run), \
                 patch.object(delegate_tool, "_lease_child_credential", return_value=(None, None)), \
-                patch.object(delegate_tool, "_start_heartbeat", return_value=MagicMock()), \
+                patch.object(delegate_tool, "_Heartbeat", return_value=MagicMock()), \
                 patch.object(delegate_tool, "_register_child", return_value=None), \
                 patch.object(delegate_tool, "_fabricated_entry", return_value={}):
             delegate_tool._run_single_child(0, "g", child, parent)

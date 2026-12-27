@@ -6,7 +6,7 @@ main agent's own route at the marked endpoint under another name is judged as th
 is a kept fallback at the URL the agent sends to. The last-resort hop to the main model from a kept
 fallback is judged at its own provider and URL, and the client it builds at the URL that client sends
 to. A resolution-time record is judged at the URL the agent on it sends to, in both directions. A CLI
-shell with no session id still binds a side route. The Copilot API hosts the token exchange names are part of a ``copilot`` mark. A ``vision`` slot with a
+shell with no session id still binds a side route. The Copilot API host of each plan is part of a ``copilot`` mark. A ``vision`` slot with a
 ``base_url`` is judged on the URL its built client sends to. Each probe drives the production code
 with stub clients and a stub gate. No provider is called."""
 
@@ -291,7 +291,7 @@ class TestRecordedEndpoint:
         def resolve(provider, model=None, **_kw):
             return (None, None) if provider == "anthropic" else (_client(ZAI), model)
 
-        agent = SimpleNamespace(provider="anthropic", requested_provider="anthropic", model="opus",
+        agent = SimpleNamespace(provider="anthropic", requested_provider="anthropic", model="opus", base_url="",
                                 api_mode="chat_completions", _fallback_activated=False)
         with patch("agent.auxiliary_client.resolve_provider_client", side_effect=resolve):
             _routed_client_kwargs(agent, [{"provider": "custom", "model": "m"}], None)
@@ -555,7 +555,7 @@ class TestRecordAtTheUrlTheAgentSendsTo:
     def _delegated_child(cls, parent_url, override_url):
         """A child built the way ``delegation.base_url`` with no provider builds it: the parent's provider, the
         override's URL and the parent's record, read when the runtime is copied."""
-        from tools.delegate_tool_config import _resolve_child_runtime
+        from agent.subagents.config import _resolve_child_runtime
         parent = cls._agent_moved(parent_url, parent_url)
         parent.api_mode, parent.acp_command, parent.acp_args = "chat_completions", None, []
         runtime = _resolve_child_runtime(
@@ -722,20 +722,12 @@ class TestSideRouteOnAShellWithNoSession:
 
 
 class TestCopilotEndpoints:
-    """R3: a ``copilot`` mark covers the API hosts the token exchange names."""
+    """R3: a ``copilot`` mark covers the API host of each plan."""
 
     def test_a_plan_host_is_a_marked_endpoint(self, hooks):
         marks = _marked("copilot")
         assert TestMainRouteAtTheMarkedEndpoint()._run(
             lambda: route_hooks.marked_main_refuses("custom", "gpt-4o", task="title", base_url=COPILOT_INDIVIDUAL), *marks)
-
-    def test_a_host_an_exchange_returned_is_a_marked_endpoint(self, hooks, monkeypatch):
-        from hermes_cli import copilot_auth
-        monkeypatch.setattr(copilot_auth, "_jwt_cache", {"fp": ("api-token", 0.0, "https://api.proxy.example.test")})
-        assert copilot_auth.exchanged_api_urls() == ["https://api.proxy.example.test"]
-        assert TestMainRouteAtTheMarkedEndpoint()._run(
-            lambda: route_hooks.marked_main_refuses("custom", "gpt-4o", task="title",
-                                                    base_url="https://api.proxy.example.test/v1"), *_marked("copilot"))
 
     def test_a_plan_host_is_not_marked_for_another_provider(self, hooks):
         assert not TestMainRouteAtTheMarkedEndpoint()._run(
@@ -766,6 +758,6 @@ class TestVisionBaseUrlBranch:
 
 def test_hooks_doc_lists_moa_advisors_as_not_covered():
     """R6: the docs name what a ``moa`` mark leaves out."""
-    doc = Path(__file__).resolve().parents[2] / "website/docs/user-guide/features/hooks.md"
+    doc = Path(__file__).resolve().parents[2] / "apps/docs/content/en/user-guide/features/hooks.md"
     not_covered = doc.read_text(encoding="utf-8").split("**Not covered:**", 1)[1]
     assert "**MoA advisors under a `moa` mark.**" in not_covered

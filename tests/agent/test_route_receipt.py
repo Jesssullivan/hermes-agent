@@ -12,7 +12,7 @@ from agent.route_receipt import ROUTE_RECEIPT_HEADERS, ROUTE_RECEIPT_SCHEMA, bui
 from hermes_cli.plugins import VALID_HOOKS, PluginManager
 
 UNIFIED = "anthropic-ratelimit-unified-"
-# xoxd-ai/cade src/quota-watch.ts, read at main 9e8937b.
+# The ``cade.route-receipt/v0`` keys its consumer accepts.
 RECEIPT_KEYS = {"schema", "home", "provider", "status", "headers", "usage", "at"}
 INSTANT = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,9})?(Z|[+-]\d\d:\d\d)$")
 HOME = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
@@ -24,7 +24,7 @@ QUOTA_WATCH_ALLOWLIST = {
 
 
 def assert_parses(receipt):
-    """The checks ``parseRouteReceipt`` applies, minus its provider enum: a plugin maps that."""
+    """The checks the consumer applies, minus its provider enum: a plugin maps that."""
     assert set(receipt) == RECEIPT_KEYS
     assert receipt["schema"] == ROUTE_RECEIPT_SCHEMA == "cade.route-receipt/v0"
     assert HOME.match(receipt["home"])

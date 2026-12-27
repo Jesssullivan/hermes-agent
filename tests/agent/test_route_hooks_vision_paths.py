@@ -16,16 +16,15 @@ Each probe drives the production code with stub agents and patched resolvers. No
 called."""
 
 import asyncio
-import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
 from agent import route_hooks
 from hermes_cli.plugins import PluginManager
 from tests.agent.test_route_hooks_out_of_turn import (
-    HOSTED, RECORD, REQUIRED, _make_agent, _resolve_allows_compaction_refuses, _tool_message, _transcript)
+    HOSTED, RECORD, _make_agent, _resolve_allows_compaction_refuses, _transcript)
 from tests.agent.test_route_hooks_vision_mutate import (
     _VisionRecorder, _hooks_md_example_gate, _prepare, _vision_runner, _write_rotating_compress)
 

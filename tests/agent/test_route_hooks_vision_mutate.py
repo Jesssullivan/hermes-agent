@@ -13,8 +13,6 @@ Each probe drives the production code with stub agents and patched resolvers. No
 called."""
 
 import asyncio
-import contextlib
-import contextvars
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -80,7 +78,7 @@ def _vision_runner(record, *, session_id="vision-session"):
 
     def resolve(**_kw):  # the gateway resolver's contract: stash the entry record in this context
         route_hooks.stash_resolution_entry(record)
-        return "gpt-4o", {"provider": "openrouter", "api_key": "k"}
+        return "gpt-4o", {"provider": "openrouter", "api_key": "fixture-key"}
 
     runner._resolve_session_agent_runtime = resolve
     return runner
@@ -219,15 +217,10 @@ class TestBackgroundVision:
 
 def _write_rotating_compress(parent, child, *, resident=None):
     from gateway import session_mutations
+    from persistence.authority.runtime import LocalSnapshot
 
     result = {"target_session_id": child, "previous_target_session_id": parent, "execution_generation": 2,
               "message_count": 1, "summary": None}
-
-    def mutate(_db, **fields):
-        if fields.get("_prepare_only"):
-            return {"snapshot": {"target": parent}}
-        fields["_live_guard"](set())
-        return result
 
     async def prepare(_authority, _live, _payload, prepared):
         return dict(prepared, messages=[{"role": "user", "content": "summary"}], post_compaction=None, in_place=False)
@@ -236,11 +229,14 @@ def _write_rotating_compress(parent, child, *, resident=None):
     # A resident agent is cached under the live session's route, as the gateway keeps it.
     authority.sessions = {"logical": MagicMock(route="tg:1")} if resident is not None else {}
     authority.runner._cached_agent_for = lambda key: resident if key == "tg:1" else None
-    authority.db.get_session.return_value = None
+    runtime = authority.persistence.runtime
+    runtime.prepare_mutation.return_value = LocalSnapshot({}, parent, 1)
+    runtime.mutate.return_value = SimpleNamespace(result=result, gone=None, replayed=False)
     ref = SimpleNamespace(session_id="logical")
     params = {"operation": "compress", "request_id": "r1", "expected_revision": 1, "expected_generation": 1,
               "payload": {}}
-    with patch.object(session_mutations, "mutate_runtime_session", side_effect=mutate), \
+    with patch.object(session_mutations, "_project_result", AsyncMock()), \
+         patch("gateway.session_mutation_compress.finish_compress_engine", AsyncMock()), \
          patch("gateway.session_mutation_compress.prepare_compress", prepare):
         return asyncio.run(session_mutations.write_mutation(authority, ref, params, None, principal_id="p"))
 

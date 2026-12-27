@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import hermes_time
 import pytest
 
 from agent.agent_runtime_helpers import extract_api_error_context
@@ -18,7 +19,7 @@ from agent.route_cooldown import (
     MAX_COOLDOWN_COUNT, MAX_COOLDOWN_SECONDS, _path, clear_route_cooldown, read_route_cooldown, record_route_cooldown,
     route_cooldown_remaining,
 )
-from agent.turn_recovery import _CodexSoftFailure, _codex_soft_failure_error
+from agent.turn_recovery_codex import _CodexSoftFailure, _codex_soft_failure_error
 
 ROUTE = ("kimi-coding", "k3.1-pro")
 
@@ -207,7 +208,7 @@ class TestArming:
         held = read_route_cooldown(*self.OPUS)
         assert held.count == 2
         assert 3590 < held.remaining() <= 3600
-        assert 3590 < agent._rate_limited_until - time.monotonic() <= 3600
+        assert 3590 < agent._rate_limited_until - hermes_time.deadline_clock() <= 3600
 
     def test_a_named_reset_inside_a_window_extends_it_and_keeps_the_count(self):
         record_route_cooldown(*self.OPUS, "", seconds=60, count=1, reason="rate_limit")
@@ -304,9 +305,11 @@ class TestUnifiedReset:
                    UNIFIED + "5h-status": "allowed", UNIFIED + "5h-reset": str(int(time.time()) + 60)}
         assert "reset_at" not in extract_api_error_context(_Wall(headers))
 
-    def test_a_past_reset_gives_no_reset(self):
-        headers = {UNIFIED + "status": "rejected", UNIFIED + "reset": str(int(time.time()) - 60)}
-        assert "reset_at" not in extract_api_error_context(_Wall(headers))
+    def test_a_past_reset_names_no_later_instant(self):
+        past = int(time.time()) - 60
+        headers = {UNIFIED + "status": "rejected", UNIFIED + "reset": str(past)}
+        # Upstream keeps the expired instant for diagnostics. A cooldown reads it as no reset.
+        assert extract_api_error_context(_Wall(headers)).get("reset_at", past) == past
 
     def test_a_refused_windows_reset_beats_a_short_retry_after(self):
         # Shape U. A closed plan window with a short Retry-After would otherwise wall per minute.

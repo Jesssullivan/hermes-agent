@@ -1,27 +1,15 @@
-"""Quota-wall failover harness for Cade's routes (TIN-7765).
+"""Quota-wall failover harness for a custody-gated chain (TIN-7765).
 
-Two chains run through the real ``run_conversation`` loop with fake transports. These tests record
+The chains run through the real ``run_conversation`` loop with fake transports. These tests record
 what this revision does at a quota wall.
 
-The public-home chain is what the cade launcher renders at Anthropic stage ``active``: Opus 5.5 on
-main turns with one Kimi Code fallback (xoxd-ai/cade ``scripts/hermes-profiles.py``
-``public_model_blocks``).
+One chain is a hosted primary with one fallback. Two more run three failover routes: one starts on
+the route the gate must admit, the other ends on it and has a local tail. A
+``route_custody: required`` entry needs a plugin that answers for it, so the ruled tests use the
+``custody_gate`` fixture, a real plugin manager with a synthetic gate, and TestRuledOrderWithNoGate
+pins the turn with none. These tests load no route hook unless they say so.
 
-Two more chains run the three failover routes. The ruled one is Kimi, then Opus 5.5, then Sol
-through the SIWC relay (TIN-7765 ``bdb14417``). The other starts on Sol, the cade home's
-live route today, then Opus, then Kimi, because that is where a wall lands until the render moves.
-Main cade renders neither yet: ``interim_model_blocks`` sets ``fallback_providers: []``. The ruled
-chain here is what draft xoxd-ai/cade#256 ``chain_model_blocks`` renders, so Sol carries
-``route_custody: required`` and no base_url, and the warm on-prem tail is a ``custom:<name>`` entry
-with no base_url. The ruled chain keeps that tail, and TestRuledOrder pins the turn falling through
-it while no local model answers. A required entry needs a plugin that answers for it, so the ruled
-tests use the ``custody_gate`` fixture, a real plugin manager with a synthetic gate, and
-TestRuledOrderWithNoGate pins the turn with none. Cade's own gate plugin does not exist yet. These
-tests load no route hook unless they say so.
-
-The error bodies and headers are synthetic. The live shapes of a Claude Max plan-window 429, a Kimi
-Code 429 and a ChatGPT plan wall are not measured (xoxd-ai/cade ``docs/ROUTE_FAILOVER.md`` section
-8). The relay's own answers are read from xoxd-ai/cade ``integrations/hermes-siwc/relay.mjs``. A
+The error bodies and headers are synthetic. The live shapes of these plan walls are not measured. A
 test that pins a shape says which part of the shape it relies on. No test calls a live model, opens
 a socket or reads a file outside the per-test Hermes home that ``tests/conftest.py`` sets up.
 
@@ -52,39 +40,39 @@ from unittest.mock import MagicMock, patch
 
 import httpx
 import openai
+import hermes_time
 import pytest
 
 from agent.codex_runtime import _raise_stream_error
 from agent.error_classifier import ClassifiedError, FailoverReason
 from run_agent import AIAgent
 
-SOL = ("cade-siwc", "gpt-6.1-sol")
+SOL = ("siwc-relay", "gpt-6.1-sol")
 OPUS = ("anthropic", "claude-opus-5-5")
 KIMI = ("kimi-coding", "k3.1-pro")
-# The public-home fallback block as cade renders it at stage active.
+# One fallback behind a hosted primary.
 PUBLIC_FALLBACK = [{"provider": KIMI[0], "model": KIMI[1]}]
-# The chain behind a Sol primary, the live route today. Cade renders no such block yet: the interim
-# relay route has ``fallback_providers: []``.
+# The chain behind a Sol primary.
 THREE_ROUTE_CHAIN = [{"provider": OPUS[0], "model": OPUS[1]}, {"provider": KIMI[0], "model": KIMI[1]}]
-# The relay is a loopback listener. No test connects, so a reserved name stands in for its address.
+# No test connects, so a reserved name stands in for the relay's address.
 SIWC_BASE_URL = "http://siwc-relay.invalid/v1"
 # The ruled order is Kimi, then Opus, then Sol. The primary is Kimi, so these are the entries behind
-# it. This is the shape of xoxd-ai/cade#256 ``chain_model_blocks``: the endpoint and wire of Sol and
-# of the tail come from the ``providers:`` block in RENDERED_PROVIDERS, not from the entry.
+# it. The endpoint and wire of Sol and of the tail come from the ``providers:`` block in
+# RENDERED_PROVIDERS, not from the entry.
 RULED_CHAIN = [
     {"provider": OPUS[0], "model": OPUS[1]},
     {"provider": SOL[0], "model": SOL[1], "route_custody": "required"},
 ]
-ONPREM_NAME = "cade-onprem"
+ONPREM_NAME = "onprem"
 ONPREM = ("custom:" + ONPREM_NAME, "local-model")
 ONPREM_BASE_URL = "http://onprem.invalid/v1"
-# The ruled chain with its on-prem tail. #256 renders the tail only while a local model is warm.
+# The ruled chain with a local tail.
 RULED_CHAIN_WITH_TAIL = [*RULED_CHAIN, {"provider": ONPREM[0], "model": ONPREM[1]}]
 RENDERED_PROVIDERS = {
     SOL[0]: {"base_url": SIWC_BASE_URL, "api_mode": "codex_responses", "key_env": "SYNTHETIC_RELAY_KEY"},
     ONPREM_NAME: {"api": ONPREM_BASE_URL, "transport": "chat_completions", "key_env": "SYNTHETIC_ONPREM_KEY"},
 }
-# A plan window that reopens in four hours, as on 2026-10-29 when a Kimi plan hit its 5 h window.
+# A plan window that reopens in four hours.
 FOUR_HOURS = 4 * 3600
 
 # Harness bounds. A turn in these tests needs at most a handful of calls and waits.
@@ -96,7 +84,7 @@ WALL_SECONDS = 60
 # Every module that binds ``interruptible_backoff_sleep`` at import time, plus its home module for
 # the call sites that import it inside a function (turn_response_check, turn_recovery_autorecover).
 BACKOFF_SITES = (
-    "agent.turn_recovery",
+    "agent.turn_interrupt_exit",
     "agent.turn_api_error",
     "agent.turn_empty_response",
 )
@@ -115,7 +103,7 @@ def _synthetic_model_ids():
 
 @pytest.fixture(autouse=True)
 def _rendered_providers():
-    """The ``providers:`` block #256 renders beside the chain, in the per-test Hermes home."""
+    """The ``providers:`` block beside the chain, in the per-test Hermes home."""
     from hermes_constants import get_hermes_home
 
     (Path(get_hermes_home()) / "config.yaml").write_text(json.dumps({"providers": RENDERED_PROVIDERS}))
@@ -162,7 +150,7 @@ def opus_rate_limit(headers):
 
 
 def unified_headers(reset_epoch):
-    """The anthropic-ratelimit-unified-* names cade's quota watch reads (shape U)."""
+    """The anthropic-ratelimit-unified-* names (shape U)."""
     return {
         "anthropic-ratelimit-unified-status": "rejected",
         "anthropic-ratelimit-unified-5h-status": "rejected",
@@ -214,7 +202,7 @@ def responses_failed(code, **fields):
 
 
 def forwarded_sol_wall(reset_in):
-    """A 429 the relay does not send today: status, code and reset carried through.
+    """A 429 with its status, code and reset carried through.
 
     This is the shape ``_status_429`` needs. ``resets_in_seconds`` and ``retry-after`` are names this
     classifier reads. Whether the ChatGPT backend sends them is not measured.
@@ -248,19 +236,19 @@ def _fake_anthropic_client(*args, **kwargs):
 
 def _agent(route, fallback, **kwargs):
     with (
-        patch("model_tools.get_tool_definitions", return_value=[]),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=[]),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()),
         patch("agent.anthropic_adapter.build_anthropic_client", _fake_anthropic_client),
-        patch("tools.env_probe.warm_environment_probe_async", lambda: None),
-        patch("tools.env_probe.get_environment_probe_line", lambda **kwargs: ""),
+        patch("agent.environment_probe.warm_environment_probe_async", lambda: None),
+        patch("agent.environment_probe.get_environment_probe_line", lambda **kwargs: ""),
     ):
         agent = AIAgent(
             provider=route[0], model=route[1], quiet_mode=True, skip_context_files=True,
             skip_memory=True, fallback_model=fallback, **kwargs,
         )
     agent.client = MagicMock()
-    agent._disable_streaming = True
+    agent._disable_streaming = agent._disable_streaming_seed = True  # a verdict resets to the seed on a new route
     agent._api_max_retries = 3
     return agent
 
@@ -270,7 +258,7 @@ def _public_home_agent(fallback=PUBLIC_FALLBACK):
 
 
 def _sol_home_agent(fallback=THREE_ROUTE_CHAIN):
-    """The cade home on the SIWC relay, as ``interim_model_blocks`` renders it, with a chain added."""
+    """An agent on the relay, with a chain."""
     return _agent(SOL, fallback, api_key="relay-bearer-synthetic", base_url=SIWC_BASE_URL, api_mode="codex_responses")
 
 
@@ -329,7 +317,7 @@ class Run(SimpleNamespace):
     requests as the ``api_kwargs`` of each call."""
 
 
-def drive(agent, script, max_api_calls=MAX_API_CALLS):
+def drive(agent, script, max_api_calls=MAX_API_CALLS, offline_wait_s=0.0):
     """Run one turn. script(route, attempt) returns an exception to raise, the reply text for that
     call, or a whole response object."""
     calls, waits, sleeps, requests = [], [], [], []
@@ -371,13 +359,16 @@ def drive(agent, script, max_api_calls=MAX_API_CALLS):
         stack.enter_context(patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()))
         stack.enter_context(patch("agent.anthropic_adapter.build_anthropic_client", _fake_anthropic_client))
         stack.enter_context(patch("time.sleep", fake_sleep))
-        stack.enter_context(patch("tools.env_probe.warm_environment_probe_async", lambda: None))
-        stack.enter_context(patch("tools.env_probe.get_environment_probe_line", lambda **kwargs: ""))
+        stack.enter_context(patch("agent.environment_probe.warm_environment_probe_async", lambda: None))
+        stack.enter_context(patch("agent.environment_probe.get_environment_probe_line", lambda **kwargs: ""))
         stack.enter_context(patch(
             "agent.auxiliary_client.resolve_provider_client", side_effect=_route_client))
         stack.enter_context(patch(
             "hermes_cli.model_normalize.normalize_model_for_provider", side_effect=lambda m, p: m))
         stack.enter_context(patch("agent.model_metadata.get_model_context_length", return_value=200000))
+        # These hosts do not resolve, which the turn reads as this machine's own network being away.
+        # The limit is ``agent.offline_wait_minutes``. 0 leaves the retry ladder to decide.
+        stack.enter_context(patch("agent.turn_recovery_autorecover.offline_wait_seconds", return_value=offline_wait_s))
         result = agent.run_conversation("synthetic public-home turn")
     return Run(result=result, calls=calls, waits=waits, sleeps=sleeps, requests=requests)
 
@@ -397,7 +388,7 @@ def _opus_waits(run):
 
 def _cooldown(agent):
     """Seconds left on the primary's cooldown. 0 when none is armed."""
-    return max(0.0, (getattr(agent, "_rate_limited_until", 0) or 0) - time.monotonic())
+    return max(0.0, (getattr(agent, "_rate_limited_until", 0) or 0) - hermes_time.deadline_clock())
 
 
 def _ledger_file(route):
@@ -424,7 +415,7 @@ def _expire_cooldown(agent, route=None):
     its count still doubles the next cooldown. ``route`` defaults to the agent's primary."""
     primary = agent._primary_runtime
     route = route or (primary["provider"], primary["model"])
-    agent._rate_limited_until = time.monotonic() - 1
+    agent._rate_limited_until = hermes_time.deadline_clock() - 1
     path = _ledger_file(route)
     if path.exists():
         record = json.loads(path.read_text())
@@ -496,7 +487,7 @@ class TestOpusWallMovesToKimi:
 
 
 class TestTransientStaysOnOpus:
-    """A transient failure is not a quota wall (cade docs/ROUTE_FAILOVER.md section 2)."""
+    """A transient failure is not a quota wall ."""
 
     def test_overloaded_529_retries_opus_before_any_switch(self):
         agent = _public_home_agent()
@@ -526,9 +517,8 @@ class TestBothWalls:
         run = drive(agent, lambda route, attempt: opus_wall if route == OPUS else kimi_wall)
         assert run.calls[0] == OPUS and KIMI in run.calls
         assert run.result["completed"] is False
-        # Hermes ends the turn with its own error text. It is not Cade's status reply:
-        # that reply needs the F6 on_routes_exhausted hook (Jesssullivan/hermes-agent#3) or the
-        # cade route gate in enforce mode.
+        # Hermes ends the turn with its own error text. A plugin's own status reply
+        # needs the F6 on_routes_exhausted hook.
         assert _reply(run.result).strip(), run.result
         assert _opus_waits(run) == []
         # Measured at this revision: the last route keeps its retries, so the turn waits out the
@@ -539,7 +529,6 @@ class TestBothWalls:
         assert _waits_on(run, KIMI) == [float(RETRY_AFTER_CAP_S)] * (agent._api_max_retries - 1)
 
     def test_no_fallback_chain_ends_the_turn_on_the_wall(self):
-        # softproxy on Kimi renders no fallback (cade docs/HERMES_GATEWAY.md, softproxy routes).
         agent = _public_home_agent(fallback=None)
         wall = opus_rate_limit({"retry-after": str(FOUR_HOURS)})
 
@@ -631,13 +620,13 @@ class _GatewaySessions:
 
 
 class TestGatewayEviction:
-    """The next turn on the gateway, Cade's live surface.
+    """The next turn on the gateway.
 
     ``_run_agent_evict_on_fallback`` drops the cached agent after a successful fallback turn so the
-    next message retries the primary. The route's cooldown is in the shared store, so a fresh agent
-    reads it and starts on the fallback. This is the F9 choice in step 6(d): the store, not a kept
-    agent, because ``api_server`` and cron build an agent per run and a new session has no cached
-    agent to keep.
+    next message retries the primary, except while the primary is benched. The route's cooldown is in
+    the shared store, so a fresh agent reads it and starts on the fallback. This is the F9 choice in
+    step 6(d): the store, not a kept agent, because ``api_server`` and cron build an agent per run and
+    a new session has no cached agent to keep.
     """
 
     CASES = [
@@ -660,6 +649,10 @@ class TestGatewayEviction:
         assert FOUR_HOURS - 60 < _cooldown(first) <= FOUR_HOURS
         assert any("Primary retry eligible in ~14400 s" in text for text in notices), notices
         sessions.finish_turn(first, run.result)
+
+        assert sessions.agent() is first  # a cached agent whose primary is benched stays cached
+        assert drive(first, script).calls == [served]
+        sessions._evict_cached_agent(sessions.SESSION)  # an idle, pressure or restart eviction
 
         second = sessions.agent()
         assert second is not first
@@ -728,7 +721,7 @@ class TestTurnStartHold:
         self._arm(OPUS)
         run = drive(_kimi_home_agent(), lambda route, attempt: "answered on " + route[0])
         assert run.calls == [SOL]
-        assert _reply(run.result) == "answered on cade-siwc"
+        assert _reply(run.result) == "answered on siwc-relay"
 
     def test_the_prompt_names_the_route_that_carries_the_turn(self):
         self._arm(KIMI)
@@ -831,7 +824,7 @@ class TestTurnStartHold:
 
 
 class TestSolWallThroughTheRelay:
-    """A wall on the cade home's live route, in the shapes the relay sends today."""
+    """A wall on the relay route, in the masked shapes."""
 
     @staticmethod
     def _script(wall):
@@ -860,8 +853,8 @@ class TestSolWallThroughTheRelay:
     def test_a_response_failed_usage_code_arms_the_cooldown(self, code):
         # The relay forwards this frame with its code. ``turn_response_check`` moves on the first
         # invalid response, so Sol gets one call. F7 reads the code as a rate limit. This frame
-        # carries no reset, so the cooldown is the 60 s first step. The first code comes from a
-        # fixture in cade ``relay.test.mjs``, not from a live wall.
+        # carries no reset, so the cooldown is the 60 s first step. Neither code
+        # comes from a live wall.
         agent = _sol_home_agent()
         run = drive(agent, self._script(responses_failed(code)))
         assert run.calls == [SOL, OPUS]
@@ -884,7 +877,7 @@ class TestSolWallThroughTheRelay:
         verdict = ClassifiedError(reason=FailoverReason.rate_limit)
         context = {"reset_at": time.time() + FOUR_HOURS}
         failed = responses_failed("anything")
-        with patch("agent.turn_recovery.classify_codex_soft_failure", return_value=(verdict, context)):
+        with patch("agent.turn_recovery_codex.classify_codex_soft_failure", return_value=(verdict, context)):
             run = drive(agent, self._script(failed))
         assert run.calls == [SOL, OPUS]
         assert FOUR_HOURS - 60 < _cooldown(agent) <= FOUR_HOURS
@@ -905,8 +898,8 @@ class TestSolWallThroughTheRelay:
         assert _cooldown(agent) == 0
         assert drive(agent, script).calls == [SOL, OPUS]
 
-    def test_with_the_chain_rendered_today_a_masked_wall_parks_the_turn(self):
-        # ``interim_model_blocks`` renders no fallback. A wall reads as an outage, so after the
+    def test_with_no_chain_a_masked_wall_parks_the_turn(self):
+        # There is no fallback. A wall reads as an outage, so after the
         # retries the auto-recovery ladder repeats them, then the turn ends with Hermes' error text.
         agent = _sol_home_agent(fallback=[])
         cycles = agent._auto_recovery_cycles
@@ -931,7 +924,7 @@ class TestRelayOutage:
         assert _reply(run.result) == "answered on anthropic"
         assert _cooldown(agent) == 0
 
-    def test_with_the_chain_rendered_today_an_outage_ends_the_turn_on_sol(self):
+    def test_with_no_chain_an_outage_ends_the_turn_on_sol(self):
         # Three more calls than the 502's 18: ``try_recover_primary_transport`` rebuilds the client
         # once and restarts the retries before the auto-recovery ladder runs.
         agent = _sol_home_agent(fallback=[])
@@ -941,6 +934,12 @@ class TestRelayOutage:
         assert run.calls == [SOL] * expected
         assert run.result["completed"] is False
         assert _reply(run.result).strip(), run.result
+
+    def test_with_no_chain_an_unreachable_relay_parks_the_turn_until_the_offline_limit(self):
+        # New since v0.22.5: ``agent.offline_wait_minutes`` defaults to 360. The wait makes no API call.
+        agent = _sol_home_agent(fallback=[])
+        with patch("agent.turn_recovery_autorecover.hop_reachable", return_value=False), pytest.raises(HarnessBound):
+            drive(agent, lambda route, attempt: relay_down(), offline_wait_s=3600.0)
 
     def test_all_three_routes_transient_end_the_turn_with_a_short_cooldown(self):
         # A chain walked on a non-rate-limit failure arms 5 s. The auto-recovery ladder runs on the
@@ -970,8 +969,8 @@ class TestForwardedSolWall:
 
 
 class TestThreeRoutes:
-    """Sol, then Opus, then Kimi, with Sol's wall in the forwarded shape. Sol is live today, so
-    these show the walls on the way to the ruled order. TestRuledOrder pins that order."""
+    """Sol, then Opus, then Kimi, with Sol's wall in the forwarded shape. TestRuledOrder pins
+    the other order."""
 
     @staticmethod
     def _script(sol_wall, opus_wall, kimi=None):
@@ -1057,7 +1056,7 @@ def _ruled_script(*closed):
 
 class TestRuledOrderWithNoGate:
     """The rendered Sol entry needs ``route_custody: required`` answered. With no plugin it carries
-    nothing, which is what a home on #256 does until cade ships its gate plugin."""
+    nothing."""
 
     def test_a_required_sol_entry_is_never_called(self):
         agent = _kimi_home_agent()
@@ -1090,7 +1089,7 @@ class TestRuledOrder:
         run = drive(agent, self._script(KIMI, OPUS))
         assert run.calls == [KIMI, OPUS, SOL]
         assert run.waits == []
-        assert _reply(run.result) == "answered on cade-siwc"
+        assert _reply(run.result) == "answered on siwc-relay"
         # The entry names neither: both come from the rendered ``providers:`` block.
         assert (agent.provider, agent.base_url, agent.api_mode) == (SOL[0], SIWC_BASE_URL, "codex_responses")
         # F12: each route is judged as a failover candidate, then again before its request.
@@ -1153,7 +1152,7 @@ class TestRuledOrder:
         assert ONPREM not in run.calls
 
     def test_a_tail_that_is_not_rendered_ends_on_sol_and_the_status_reply(self, custody_gate):
-        # #256 does not render a cold tail, so the chain ends on Sol and F6 answers.
+        # With no tail the chain ends on Sol and F6 answers.
         custody_gate.manager._hooks["on_routes_exhausted"] = [lambda **kw: {"reply": "Every model route is resting."}]
         agent = _kimi_home_agent()
         run = drive(agent, self._script(KIMI, OPUS, SOL))
@@ -1163,7 +1162,7 @@ class TestRuledOrder:
 
     def test_a_rendered_tail_that_refuses_falls_through_to_the_status_reply(self, custody_gate):
         # A rendered tail that refuses every call still ends the turn on the status reply. The reply
-        # text is Cade's, through F6. A refused connection is a tail rendered warm that has gone cold.
+        # text is a plugin's, through F6. A refused connection is a tail rendered warm that has gone cold.
         def cold(route, attempt):
             if route == ONPREM:
                 return openai.APIConnectionError(request=httpx.Request("POST", f"{ONPREM_BASE_URL}/chat"))

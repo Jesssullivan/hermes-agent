@@ -529,9 +529,10 @@ def _mutate_compress(runtime, *marks):
     authority = MagicMock()
     authority.runner._resolve_session_agent_runtime.return_value = ("m", dict(runtime))
     authority.runner._cached_agent_for = lambda _key: None
-    authority.db.get_messages_as_conversation.return_value = [{"role": "user", "content": "q"},
-                                                             {"role": "assistant", "content": "a"}]
-    authority.db.get_session.return_value = None
+    rows = [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}]
+    authority.persistence.messages.read_conversation.return_value = [
+        SimpleNamespace(as_openai_message=lambda row=row: row) for row in rows]
+    authority.persistence.sessions.get.return_value = None
     policy = SimpleNamespace(config=lambda _authority: {}, safe_mode=True)
     prepared = {"snapshot": {"target": "s-c", "receipt": {"policy": {}}}}
     _Compressor.built.clear()
@@ -545,8 +546,8 @@ class TestMutateCompressRuntimeAtTheMark:
     """``session.mutate compress`` judges the runtime it summarizes on at its ``base_url``."""
 
     def test_with_no_gate_nothing_is_summarized(self, hooks):
-        from hermes_state_runtime import RuntimeStoreError
-        with pytest.raises(RuntimeStoreError) as refused:
+        from persistence.core.errors import AuthorityRefusal
+        with pytest.raises(AuthorityRefusal) as refused:
             _mutate_compress(ZAI_RUNTIME, *_marked("zai"))
         assert refused.value.reason == "route_custody_refused"
         assert _Compressor.built == []

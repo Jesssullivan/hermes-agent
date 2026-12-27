@@ -2,19 +2,25 @@
 
 from __future__ import annotations
 
-import base64
 import json
 import math
 from copy import deepcopy
 from typing import Any
 
-MOA_MARKER_PREFIX = "__HERMES_MOA_TURN_V1__"
+from utils.booleans import parse_bool
+
+
+def _coerce_bool(value: Any, default: bool = True) -> bool:
+    """Retained for catalog plugin compatibility (hermes-council imports hermes_cli.moa_config._coerce_bool)."""
+    if value is not None and not isinstance(value, str):
+        return bool(value)
+    return parse_bool(value, default)
+
+
 DEFAULT_MOA_PRESET_NAME = "default"
-# Most reference models a decoded inline marker may list; a longer list rejects the marker.
-MAX_DECODED_REFERENCE_MODELS = 8
 
 DEFAULT_MOA_REFERENCE_MODELS: list[dict[str, str]] = [
-    {"provider": "openai-codex", "model": "gpt-5.5"},
+    {"provider": "openai-codex", "model": "gpt-6.1-sol"},
     {"provider": "openrouter", "model": "deepseek/deepseek-v4-pro"}]
 
 DEFAULT_MOA_AGGREGATOR: dict[str, str] = {
@@ -111,17 +117,6 @@ def _clean_reasoning_effort(value: Any) -> str | None:
     if parsed is None:
         return None
     return "none" if parsed.get("enabled") is False else parsed.get("effort")
-
-
-def _coerce_bool(value: Any, default: bool = True) -> bool:
-    if value is None:
-        return default
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, str):
-        text = value.strip().lower()
-        return True if text in {"1", "true", "yes", "on"} else False if text in {"0", "false", "no", "off"} else default
-    return bool(value)
 
 
 def _slot_problem(slot: Any) -> str | None:
@@ -244,6 +239,29 @@ _FLAT_PRESET_KEYS = (
     "fanout", "enabled")
 
 
+# Aggregator slot fields ``_clean_slot`` reads, accepted under any preset name (the schema walk only
+# knows the seeded ``default`` preset's provider/model). As there, a slot left without provider or model
+# is dropped by the normalizer and the default aggregator applies. The ``fanout`` mapping keys keep the
+# notice: ``n`` only takes effect beside ``mode: every_n`` (either one alone normalizes to ``user_turn``),
+# and ``fanout every_n:N`` sets the cadence in one write.
+_AGGREGATOR_SLOT_FIELDS = frozenset({"provider", "model", "reasoning_effort"})
+
+
+def is_preset_field_path(parts: list[str]) -> bool:
+    """True for a split ``moa.presets.<name>.<field>`` path whose field ``_normalize_preset`` reads, or
+    ``moa.presets.<name>.aggregator.<slot field>``.
+
+    ``<name>`` may be anything except blank or whitespace-padded: :func:`normalize_moa_config` strips
+    names, so a ``" review "`` entry would silently replace the ``review`` preset. Such a path is
+    not a field path and keeps the unknown-key notice.
+    """
+    if len(parts) not in (4, 5) or parts[:2] != ["moa", "presets"] or parts[3] not in _FLAT_PRESET_KEYS:
+        return False
+    if not parts[2] or parts[2] != parts[2].strip():
+        return False
+    return len(parts) == 4 or (parts[3] == "aggregator" and parts[4] in _AGGREGATOR_SLOT_FIELDS)
+
+
 # When the reference fan-out runs. "user_turn" (default) runs the advisors ONCE per user turn (the original
 # MoA shape, and the cheapest cadence — #67199): the aggregator gets their upfront plan-level advice, then
 # acts alone for the rest of the tool loop. "per_iteration" re-runs the advisors whenever the advisory view
@@ -343,34 +361,6 @@ def exact_moa_preset_name(config: Any, text: str) -> str | None:
         return None
     preset = normalize_moa_config(config)["presets"].get(wanted)
     return None if preset is None or not preset.get("enabled", True) else wanted
-
-
-def is_moa_turn_marker(message: Any) -> bool:
-    """True when ``message`` is text that starts with the inline MoA turn marker."""
-    return isinstance(message, str) and message.startswith(MOA_MARKER_PREFIX)
-
-
-def decode_moa_turn(message: Any) -> tuple[str, dict[str, Any] | None]:
-    """Decode a hidden /moa one-shot marker.
-
-    The caller decides whether the message came from a trusted source; ``run_conversation``
-    decodes only for a caller that passes ``moa_marker_trusted=True``. A marker whose preset lists
-    more than ``MAX_DECODED_REFERENCE_MODELS`` reference models is rejected and stays plain text,
-    so one turn cannot fan out to an unbounded number of advisor calls.
-    """
-    if not is_moa_turn_marker(message):
-        return message, None
-    encoded = message[len(MOA_MARKER_PREFIX):].strip()
-    try:
-        payload = json.loads(base64.urlsafe_b64decode(encoded.encode("ascii")).decode("utf-8"))
-    except Exception:
-        return message, None
-    if not isinstance(payload, dict):
-        return message, None
-    config = payload.get("config") or {}
-    if isinstance(config, dict) and len(_reference_slots(config.get("reference_models"))) > MAX_DECODED_REFERENCE_MODELS:
-        return message, None
-    return str(payload.get("prompt") or ""), _normalize_preset(config)
 
 
 def moa_usage() -> str:

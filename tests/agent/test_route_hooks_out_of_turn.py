@@ -276,8 +276,9 @@ def _prepare_compress(record, history, session_id):
     authority = MagicMock()
     authority.runner._resolve_session_agent_runtime.side_effect = resolve
     authority.runner._cached_agent_for = lambda _key: None
-    authority.db.get_messages_as_conversation.return_value = history
-    authority.db.get_session.return_value = None
+    authority.persistence.messages.read_conversation.return_value = [
+        SimpleNamespace(as_openai_message=lambda row=row: row) for row in history]
+    authority.persistence.sessions.get.return_value = None
     policy = SimpleNamespace(config=lambda _authority: {}, safe_mode=True)
     prepared = {"snapshot": {"target": session_id, "receipt": {"policy": {}}}}
     _FakeCompressor.instances.clear()
@@ -289,11 +290,11 @@ def _prepare_compress(record, history, session_id):
 
 class TestSessionMutateSurface:
     def test_refused_entry_refuses_the_mutation_before_any_summary(self, hooks):
-        from hermes_state_runtime import RuntimeStoreError
+        from persistence.core.errors import AuthorityRefusal
 
         asked = []
         hooks["route_custody"] = [_resolve_allows_compaction_refuses(asked)]
-        with pytest.raises(RuntimeStoreError) as refused:
+        with pytest.raises(AuthorityRefusal) as refused:
             _prepare_compress(dict(RECORD), _transcript(), "mutate-session")
         assert refused.value.reason == "route_custody_refused"
         assert _FakeCompressor.instances == []
@@ -309,34 +310,6 @@ class TestSessionMutateSurface:
         assert seen[-1] == ("auxiliary", "openai", ["acme:client"], ["acme:client-raw"], "mutate-labelled")
 
 
-class TestFeishuSurface:
-    def test_comment_agent_carries_the_record_into_its_turn(self, hooks):
-        from plugins.platforms.feishu import feishu_comment as fc
-
-        asked, built = [], []
-        hooks["route_custody"] = [_resolve_allows_compaction_refuses(asked)]
-
-        class _Agent:
-            def __init__(self, **kwargs):
-                self.provider, self.model, self.session_id = kwargs["provider"], kwargs["model"], None
-                built.append(self)
-
-            def run_conversation(self, prompt, conversation_history=None):
-                route_hooks.begin_turn(self, messages=[{"role": "user", "content": prompt}], turn_id="t1")
-                return {"final_response": "sent"}
-
-            def close(self):
-                pass
-
-        runtime = _fallback_runtime()
-        model = runtime.pop("model")
-        with patch.object(fc, "_resolve_model_and_runtime", return_value=(model, runtime)), \
-             patch("run_agent.AIAgent", _Agent):
-            assert fc._run_comment_agent("client rows", object()) == ""  # the turn was refused
-        assert built[0]._route_resolution_entry["provider"] == "openai"
-        assert asked == [("turn", "openai")]
-
-
 # -- The gateway's record and session id travel with the resolving context -----------------------
 
 
@@ -344,7 +317,7 @@ def _gateway_resolution(runner, config):
     def resolve(**kw):
         if kw.get("requested") is None:
             raise AuthError("expired")
-        return {"provider": "openrouter", "api_key": "k", "base_url": "u", "api_mode": "chat_completions"}
+        return {"provider": "openrouter", "api_key": "backup-key", "base_url": "u", "api_mode": "chat_completions"}
 
     return contextlib.ExitStack(), [
         patch("hermes_cli.runtime_provider.resolve_runtime_provider", side_effect=resolve),
@@ -376,7 +349,7 @@ class TestGatewayRecordHandOff:
                 stack.enter_context(p)
             session_x.run(runner._resolve_session_agent_runtime, session_key="x")  # X falls back
             with patch("hermes_cli.runtime_provider.resolve_runtime_provider",
-                       return_value={"provider": "anthropic", "api_key": "k"}):
+                       return_value={"provider": "anthropic", "api_key": "primary-key", "base_url": "u"}):
                 session_y.run(runner._resolve_session_agent_runtime, session_key="y")  # Y resolves its primary
         assert session_x.run(route_hooks.take_resolution_entry)["provider"] == "openai"
         assert session_y.run(route_hooks.take_resolution_entry) is None

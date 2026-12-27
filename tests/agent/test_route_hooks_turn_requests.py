@@ -60,10 +60,10 @@ class _Turn:
 
     def __init__(self, chain=(HOSTED,), *, fail_primary=True):
         with (
-            patch("model_tools.get_tool_definitions", return_value=[
+            patch("tools.schemas.get_tool_definitions", return_value=[
                 {"type": "function", "function": {"name": "web_search", "description": "s",
                                                   "parameters": {"type": "object", "properties": {}}}}]),
-            patch("model_tools.check_toolset_requirements", return_value={}),
+            patch("tools.schemas.check_toolset_requirements", return_value={}),
             patch("agent.process_bootstrap.OpenAI"),
         ):
             self.agent = AIAgent(api_key="primary-key", base_url="https://openrouter.ai/api/v1", provider="openrouter",

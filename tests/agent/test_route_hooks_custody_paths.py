@@ -89,7 +89,7 @@ class TestGatewaySurface:
             if kw.get("requested") is None:
                 raise AuthError("expired")
             # The resolver stores the canonical id: ``openai`` resolves to ``openrouter``.
-            return {"provider": "openrouter", "api_key": "k", "base_url": "u", "api_mode": "chat_completions"}
+            return {"provider": "openrouter", "api_key": "backup-key", "base_url": "u", "api_mode": "chat_completions"}
 
         runner = _runner_with_real_runtime_resolution()
         ctx = TurnContext(
@@ -256,7 +256,7 @@ class TestRestorePublishes:
 
 
 def _hooks_md_gate(hooks, seen=None):
-    """The example gate in website/docs/user-guide/features/hooks.md, with ``openai`` as the hosted route."""
+    """The example gate in apps/docs/content/en/user-guide/features/hooks.md, with ``openai`` as the hosted route."""
     hooks["turn_route"] = [lambda data_use, **_kw: {"labels": ["acme:client"]} if "acme:client-raw" in data_use else None]
 
     def custody(candidate, labels, **kw):
@@ -293,7 +293,7 @@ class TestCompactionRotation:
 class TestCompressionPool:
     def test_pool_thread_gate_sees_the_turn_session_labels_and_data_use(self, hooks):
         from hermes_logging import set_session_context
-        from tools.thread_context import propagate_context_to_thread
+        from tools.context import propagate_context_to_thread
 
         seen = []
         _hooks_md_gate(hooks, seen)

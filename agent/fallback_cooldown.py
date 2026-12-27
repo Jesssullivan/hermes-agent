@@ -3,6 +3,7 @@ fallback walk (chat_completion_helpers) and restore_primary_runtime (agent_runti
 import logging
 import math
 import time
+import hermes_time
 from typing import Any
 
 from agent.error_classifier import FailoverReason
@@ -11,6 +12,23 @@ from agent.route_cooldown import read_route_cooldown, record_route_cooldown
 logger = logging.getLogger(__name__)
 
 _RATE_LIMIT_FAILOVER_REASONS = frozenset({FailoverReason.rate_limit, FailoverReason.billing, FailoverReason.upstream_rate_limit})
+
+# Fallback chain exhausted on a non-rate-limit failure (#24996): arm a short
+# cooldown so the NEXT turn's restore_primary_runtime stays gated instead of
+# resetting _fallback_index=0 and re-marshaling the whole context across every
+# provider again (memory/swap exhaustion on constrained hosts). Rate-limit /
+# billing reasons keep their own longer cooldown.
+_FALLBACK_EXHAUSTED_COOLDOWN_S = 5.0
+
+
+def _fallback_chain_exhausted(agent, reason: FailoverReason | None) -> bool:
+    """Chain exhausted (always False). A non-empty chain walked on a non-rate-limit failure arms a
+    short cooldown so next turn's restore_primary_runtime stays gated instead of replaying the whole
+    context across every provider again."""
+    if agent._fallback_chain and reason not in _RATE_LIMIT_FAILOVER_REASONS:
+        agent._rate_limited_until = max(
+            getattr(agent, "_rate_limited_until", 0) or 0, hermes_time.deadline_clock() + _FALLBACK_EXHAUSTED_COOLDOWN_S)
+    return False
 
 
 def _provider_reset_delay(reset_at) -> float | None:
@@ -32,7 +50,9 @@ def switch_deferred_by_reset(agent, reason: FailoverReason | None, reset_at) -> 
         return False
     try:
         from hermes_cli.config import load_config
-        threshold = float((load_config() or {}).get("fallback", {}).get("min_switch_reset_seconds") or 0)
+        from hermes_cli.config_schema import FallbackSection
+
+        threshold = FallbackSection.from_config(load_config()).min_switch_reset_seconds
     except Exception:
         return False
     if threshold <= 0:
@@ -44,13 +64,29 @@ def switch_deferred_by_reset(agent, reason: FailoverReason | None, reset_at) -> 
     return True
 
 
+def _on_primary_route(agent) -> bool:
+    """True when the agent's live route IS the ``_primary_runtime`` snapshot: provider, model and
+    endpoint, the triple that keys a fallback entry (``_fallback_entry_key``). A provider name
+    alone is not an identity: two ``custom`` endpoints (or one provider's other model) share it."""
+    from hermes_cli.route_identity import normalize_route_base_url
+    rt = getattr(agent, "_primary_runtime", None) or {}
+    if not str(rt.get("provider") or "").strip():
+        return False
+
+    def ident(provider, model, base_url):
+        return (str(provider or "").strip().lower(), str(model or "").strip(), normalize_route_base_url(base_url or ""))
+
+    live = ident(getattr(agent, "provider", ""), getattr(agent, "model", ""), getattr(agent, "base_url", ""))
+    return live == ident(rt.get("provider"), rt.get("model"), rt.get("base_url"))
+
+
 def _arm_rate_limit_cooldown(
     agent, reason: FailoverReason | None, reset_at=None,
 ) -> int | None:
     """Arm the primary cooldown until the provider reset, or use exponential backoff.
 
-    ``reset_at`` is an absolute wall-clock timestamp while ``_rate_limited_until`` is monotonic;
-    convert through a duration so wall-clock epoch values never enter the monotonic comparison.
+    ``reset_at`` is an absolute wall-clock timestamp while ``_rate_limited_until`` uses the suspend-inclusive deadline clock;
+    convert through a duration so wall-clock epoch values never enter the deadline comparison.
     Missing, invalid, or expired provider resets retain the 60s → 2m → ... → 4h fallback.
     The failing route goes to the shared store (agent/route_cooldown.py) on every hop, so its window
     outlives this agent and a fallback's wall is recorded too. ``_rate_limited_until`` stays the
@@ -62,9 +98,7 @@ def _arm_rate_limit_cooldown(
     """
     if reason not in _RATE_LIMIT_FAILOVER_REASONS:
         return None
-    current_provider = (getattr(agent, "provider", "") or "").strip().lower()
-    primary_provider = ((agent._primary_runtime or {}).get("provider") or "").strip().lower()
-    on_primary = not getattr(agent, "_fallback_activated", False) or bool(primary_provider and current_provider == primary_provider)
+    on_primary = not getattr(agent, "_fallback_activated", False) or _on_primary_route(agent)
     route = (getattr(agent, "provider", ""), getattr(agent, "model", ""), getattr(agent, "base_url", ""))
     shared = read_route_cooldown(*route)
     held_seconds = math.ceil(shared.remaining()) if shared is not None else 0
@@ -85,29 +119,12 @@ def _arm_rate_limit_cooldown(
         return None
     backoff_seconds = max(backoff_seconds, held_seconds)
     agent._rate_limit_backoff_count = new_count
-    agent._rate_limited_until = time.monotonic() + backoff_seconds
+    agent._rate_limited_until = hermes_time.deadline_clock() + backoff_seconds
     logging.info(
         "Rate-limit backoff level %d: cooldown %d s (%.1f min, backoff#%d, %s)",
         backoff_count, backoff_seconds, backoff_seconds / 60, new_count, source,
     )
     return backoff_seconds
-
-
-def _candidate_pool_exhausted(agent, fb_provider: str, fb_model: str) -> bool:
-    """True when every credential the candidate would use sits in an exhaustion cooldown longer
-    than the retry loop's longest wait (the 600s Retry-After cap): switching to it only fails the
-    turn the same way the primary just did (#89401). A short throttle still gets its chance."""
-    pool = getattr(agent, "_credential_pool", None)
-    if pool is None or (getattr(pool, "provider", "") or "").strip().lower() != fb_provider:
-        try:
-            from agent.credential_pool import load_pool
-            pool = load_pool(fb_provider)
-        except Exception:
-            return False
-    if pool is None or not pool.has_credentials() or pool.has_available(model=fb_model):
-        return False
-    until = pool.next_available_at(model=fb_model)
-    return until is None or until - time.time() > 600
 
 
 def hold_walled_primary(agent: Any) -> bool:
@@ -126,7 +143,7 @@ def hold_walled_primary(agent: Any) -> bool:
     except ValueError:
         reason = FailoverReason.rate_limit
     held_until = getattr(agent, "_rate_limited_until", 0) or 0
-    agent._rate_limited_until = max(held_until, time.monotonic() + remaining)
+    agent._rate_limited_until = max(held_until, hermes_time.deadline_clock() + remaining)
     if agent._try_activate_fallback(reason, held_seconds=math.ceil(remaining)):
         return True
     agent._rate_limited_until = held_until
@@ -173,6 +190,22 @@ def _mark_entitlement_rejected_model(agent, api_error) -> bool:
         "until restart. Switch to an entitled model via /model or `hermes model`."
     )
     return True
+
+
+def primary_still_benched(agent) -> bool:
+    """True when a rebuilt agent would retry a benched primary (#167360): the agent was built on a
+    resolution-time fallback (the gateway re-resolves the primary every turn), or an active fallback
+    holds a primary cooldown or rejection that restore_primary_runtime enforces."""
+    if getattr(agent, "_pre_agent_fallback", False) is True:
+        return True
+    rt = getattr(agent, "_primary_runtime", None)
+    if getattr(agent, "_fallback_activated", False) is not True or not isinstance(rt, dict):
+        return False
+    if (getattr(agent, "_rate_limited_until", 0) or 0) > hermes_time.deadline_clock():
+        return True
+    provider, model = str(rt.get("provider") or "").strip().lower(), str(rt.get("model") or "").strip()
+    from hermes_cli.chat_catalog import is_known_non_chat_model
+    return bool(model) and (_is_entitlement_rejected(agent, provider, model) or is_known_non_chat_model(model))
 
 
 def _is_entitlement_rejected(agent, provider: str, model: str) -> bool:

@@ -1,9 +1,8 @@
 """``post_api_response`` (route-gate id F8, TIN-7765): one receipt per provider response.
 
 A quota watch needs what the provider said about its windows, including on the success path, and
-``post_api_request`` carries no headers. The receipt has the ``cade.route-receipt/v0`` shape that
-xoxd-ai/cade ``src/quota-watch.ts`` ``parseRouteReceipt`` accepts: seven keys, rate headers from an
-allowlist and token counts. It never holds a message, an error body or any other header, so an
+``post_api_request`` carries no headers. The receipt has the ``cade.route-receipt/v0`` shape:
+seven keys, rate headers from an allowlist and token counts. It never holds a message, an error body or any other header, so an
 ``Authorization`` value has nowhere to arrive. ``provider`` is Hermes' own id. A plugin maps it onto
 the names its consumer knows, and drops a route its consumer does not.
 
