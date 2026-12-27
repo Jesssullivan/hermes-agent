@@ -274,7 +274,8 @@ def _hosted_read(video_path: Path, prompt: str, model: Optional[str]) -> Optiona
 
     provider, wrapper, wire_model = resolve_vision_provider_client(model=model)
     client = getattr(wrapper, "_real_client", wrapper)
-    # This upload skips call_llm, so its own custody check (agent/route_hooks.py F12) runs here.
+    # This upload skips call_llm. The gate is asked here only when model.route_custody marks the route
+    # (agent/route_hooks.py F12): on an unmarked main route the file leaves with no gate call.
     if vision_send_refused(provider, client, wire_model, None) or not _is_openai_api_origin(str(client.base_url)) or not model_reads_video(wire_model):
         return None
     file_id = None
