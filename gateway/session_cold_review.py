@@ -91,6 +91,9 @@ def cold_review_parent(runner, source, session_key, session_id):
             fallback_model=None if api_runtime_locked() else runner._refresh_fallback_model(),
             # The reviewer reads the transcript excerpt; this agent never runs a turn of its own.
             skip_memory=True)
+        # The reviewer inherits this parent's route: custody re-checks a resolution-time fallback entry on it.
+        from agent.route_hooks import bind_resolution_entry, take_resolution_entry
+        bind_resolution_entry(agent, take_resolution_entry())
         agent._end_session_on_close = False
         try:
             yield agent

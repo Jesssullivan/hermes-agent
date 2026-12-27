@@ -2094,10 +2094,12 @@ def _resolve_runtime_agent_kwargs(target_model: Optional[str] = None) -> dict:
         raise RuntimeError(format_runtime_provider_error(exc)) from exc
 
     if fallback_entry is not None:
-        # The entry's model is what this agent sends (#112600); the caller pops the notice (#74349).
+        # The entry's model is what this agent sends (#112600); the caller pops the notice (#74349) and the
+        # entry's custody record (agent/route_hooks.py) before an AIAgent(**kwargs) spread.
         from agent.primary_auth_fallback import RUNTIME_KEY  # and the primary's failed login (#147212)
+        from agent.route_hooks import ROUTE_ENTRY_KEY, resolution_record
         return {**_runtime_agent_kwargs(runtime), "model": fallback_entry["model"],
-                RUNTIME_KEY: runtime.get(RUNTIME_KEY),
+                RUNTIME_KEY: runtime.get(RUNTIME_KEY), ROUTE_ENTRY_KEY: resolution_record(fallback_entry, runtime),
                 "_fallback_notice": pre_agent_fallback_notice(
                     _primary_provider, _primary_model,
                     runtime.get("provider") or fallback_entry.get("provider") or "unknown",

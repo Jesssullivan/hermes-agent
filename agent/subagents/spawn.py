@@ -252,6 +252,7 @@ def _build_child_agent(
     import uuid as _uuid
     from run_agent import AIAgent
     from agent.delegation_context import delegated_child_context
+    from agent.route_hooks import inherit_child_route_custody, side_route_record
     from agent.subagents.resumable import endpoint_identity
     from agent.subagents.routes import delegated_profile_scope
     # Role is depth-derived: a child may delegate iff the kill switch is on and
@@ -304,6 +305,7 @@ def _build_child_agent(
             override_acp_args=override_acp_args,
             routing_cfg=routing_cfg, override_reasoning_effort=override_reasoning_effort,
         )
+        route_record = side_route_record(parent_agent)  # beside the copy: the race is in hooks.md, Not covered
         # An inherited route re-resolves from the parent, which may have switched provider since: its transcript
         # must not continue on another backend (or send another provider's key to its endpoint).
         if expect_endpoint is not None and endpoint_identity(rt["provider"], rt["base_url"]) != tuple(expect_endpoint):
@@ -376,6 +378,7 @@ def _build_child_agent(
     # reference), and no parent teardown can close it out from under a background child (#81267).
     child_session_ref["session_id"] = getattr(child, "session_id", "") or ""
     child._progress_identity_ref = child_session_ref
+    inherit_child_route_custody(child, route_record, parent_agent)
     child._delegate_depth, child._delegate_role = child_depth, effective_role  # post-degrade role
     # Plugins see one conversation per delegation tree.
     from agent.prompt_cache_scope import conversation_id, sibling_cache_scope
@@ -453,6 +456,7 @@ def _run_single_child(
 
     * ``"completed"``       — normal finish. See #97655.
     """
+    from agent.route_hooks import carry_child_data_use
     child_progress_cb = getattr(child, "tool_progress_callback", None)
     # Queued -> starting is linearized against stop by id BEFORE any acquisition: a stop that already landed keeps
     # this run from starting; one landing after this claim is no longer promised "never starts".
@@ -489,6 +493,7 @@ def _run_single_child(
     # Set when a timed-out Future still owns the child: closing it from this
     # thread before the worker settles races the conversation's finally path.
     _child_close_deferred = False
+    result: Any = None
     try:
         heartbeat.start()
         _safe_progress(child_progress_cb, "subagent.start", preview=goal)
@@ -531,6 +536,7 @@ def _run_single_child(
             preview=str(exc), summary=str(exc), status="failed",
         ))
     finally:
+        carry_child_data_use(parent_agent, child, result)  # every exit: a partial answer holds the data too
         run.cleanup(heartbeat=heartbeat, child_pool=child_pool, leased_cred_id=leased_cred_id, close_deferred=_child_close_deferred)
 
 

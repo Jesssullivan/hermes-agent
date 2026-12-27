@@ -48,6 +48,17 @@ _TIER_FROM_RUNNER = object()
 _FIRST_CONTACT_CLAIM = threading.Lock()
 
 
+def _resolution_session_id(runner, source, session_key) -> str:
+    """The session id whose ``turn_route`` labels a resolve-phase custody check reads (agent/route_hooks.py);
+    "" when the runner cannot tell (bare test runners, a source with no session yet)."""
+    with suppress(Exception):
+        skey = runner._resolve_session_key_or_none(source, session_key)
+        return str(runner.session_store.peek_session_id(skey) or "") if skey else ""
+    return ""
+
+
+
+
 def _resolve_policy_agent_runtime(runner, policy, *, fallback=True, record_notice=True) -> tuple[str, dict]:
     """``_resolve_session_agent_runtime`` for a session bound to a launch policy: the route's FROZEN
     config and launch credential, walking its own fallback chain on an AuthError unless
@@ -65,7 +76,10 @@ def _resolve_policy_agent_runtime(runner, policy, *, fallback=True, record_notic
     runtime, fallback_entry = route_runtime(policy, frozen, model, route_launch_key(authority, policy, frozen),
                                             fallback=fallback)
     if fallback_entry is not None:
+        from agent.route_hooks import resolution_record, stash_resolution_entry
         from hermes_cli.fallback_config import pre_agent_fallback_notice
+        # The caller binds the entry's custody record to the agent it builds (agent/route_hooks.py).
+        stash_resolution_entry(resolution_record(fallback_entry, runtime))
         from agent.primary_auth_fallback import RUNTIME_KEY, set_pending_fallback, set_pending_primary_auth_failure
         set_pending_primary_auth_failure(runtime.get(RUNTIME_KEY))
         notice = pre_agent_fallback_notice(
@@ -285,6 +299,10 @@ class GatewayTurnPrepareMixin:
             return self._is_session_run_current(session_key, run_generation)
         return _run_still_current
 
+    def _route_session_id(self, source) -> str:
+        """The session a detached agent for *source* serves, whose labels and data use it inherits."""
+        return _resolution_session_id(self, source, None)
+
     def _resolve_session_agent_runtime(
         self, *, source: Optional[SessionSource] = None, session_key: Optional[str] = None,
         user_config: Optional[dict] = None, fallback: bool = True, record_notice: bool = True,
@@ -304,15 +322,20 @@ class GatewayTurnPrepareMixin:
         from hermes_cli.runtime_provider import _get_model_config
         from gateway.session_policy import policy_for_source
         # Every exit path starts clean: a stale notice must never attach to another session's next
-        # turn (#74349). Set again below only when THIS resolution fell back.
+        # turn (#74349). Set again below only when THIS resolution fell back. The custody record lives
+        # in this context, not on the runner: concurrent sessions resolve in their own copied contexts.
         from agent.primary_auth_fallback import set_pending_fallback, set_pending_primary_auth_failure
+        from agent.route_hooks import ROUTE_ENTRY_KEY, resolving_session, stash_resolution_entry
         if record_notice:
             set_pending_fallback(None)
         # This turn's context only (each gateway turn runs in its own context copy), so no record_notice gate.
         set_pending_primary_auth_failure(None)
+        stash_resolution_entry(None)
         policy = policy_for_source(self, source) if source is not None else None
         if policy is not None:
-            return _resolve_policy_agent_runtime(self, policy, fallback=fallback, record_notice=record_notice)
+            # A resolve-phase custody check reads this session's earlier labels.
+            with resolving_session(_resolution_session_id(self, source, session_key)):
+                return _resolve_policy_agent_runtime(self, policy, fallback=fallback, record_notice=record_notice)
         skey = self._resolve_session_key_or_none(source, session_key)
         model = _resolve_gateway_model(user_config)
         if skey:
@@ -370,11 +393,14 @@ class GatewayTurnPrepareMixin:
             # The default provider serves a provider-less /model or channel model: resolve (and fall back) for it.
             ch = _channel_override(self, source)
             target = (override or {}).get("model") or (ch.model if ch and not ch.provider else None)
-            runtime_kwargs, model = _resolve_runtime_agent_kwargs(target) if target else _resolve_runtime_agent_kwargs(), target or model
+            with resolving_session(_resolution_session_id(self, source, skey)):
+                runtime_kwargs = _resolve_runtime_agent_kwargs(target) if target else _resolve_runtime_agent_kwargs()
+            model = target or model
             primary_route = unavailable_override or {"provider": _get_model_config().get("provider"), "model": model}
         # Private notice metadata must never reach an ``AIAgent(**runtime_kwargs)`` spread; the turn
         # runner surfaces it through the agent's one-shot fallback notice (#74349).
         notice = runtime_kwargs.pop("_fallback_notice", None)
+        stash_resolution_entry(runtime_kwargs.pop(ROUTE_ENTRY_KEY, None))
         fell_back = bool(notice)  # the default route fell back: the entry's model runs, not a provider-less override's
         from agent.primary_auth_fallback import RUNTIME_KEY, failure_for_route, route_snapshot
         primary_auth_failure, resolved_route = runtime_kwargs.pop(RUNTIME_KEY, None), route_snapshot(runtime_kwargs)
@@ -387,6 +413,8 @@ class GatewayTurnPrepareMixin:
             notice = pre_agent_fallback_notice(
                 unavailable_override["provider"], unavailable_override.get("model"), runtime_kwargs.get("provider"), model)
         replaced = bool(ch and ch.provider)  # the channel's own provider selected the route, whatever it resolved to
+        if replaced:
+            stash_resolution_entry(None)  # the channel's own provider replaces any fallback entry
         model, runtime_kwargs = _resolve_channel_runtime(self, source, model, runtime_kwargs, keep_model=fell_back)
         if override and skey and not (fell_back and not replaced):
             model, runtime_kwargs = self._apply_session_model_override(skey, model, runtime_kwargs)

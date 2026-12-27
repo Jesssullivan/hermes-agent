@@ -32,6 +32,10 @@ from agent.prompt_caching import (
     strip_anthropic_tool_cache_control,
 )
 from agent.repetition_guard import REPETITION_LOOP_INTERRUPTED, is_runaway_repetition
+from agent.route_hooks import (
+    ROUTE_CUSTODY_REASON, RouteCustodyRefused, end_turn as end_route_turn, route_custody_refused_result,
+    route_custody_stopped,
+)
 from agent.runtime_cwd import resolve_agent_cwd
 from agent.surface_switch import (
     identity_line_value, note_inert_pinned_tools, runtime_host_value, stage_surface_switch_note,
@@ -41,6 +45,7 @@ from hermes_cli.observability.shared_metrics_efficiency import record_cache_brea
 from hermes_cli.plugins_dispatch import held_stream_transforms
 from agent import turn_retry_receipt
 from agent.turn_retry_state import RouteAttemptTally, TurnRetryState
+from agent.turn_route_check import enforce_request_route
 from agent.turn_scripted_prelude import Prelude, play_prelude
 # Phase helpers of the turn loop, bound at import so a source-tree swap cannot load a
 # skewed phase mid-turn.
@@ -1443,6 +1448,14 @@ def _preflight_timeout_result(agent, exc, conversation_history) -> dict[str, Any
     )
 
 
+def _turn_start_stop_result(agent, exc, conversation_history) -> dict[str, Any]:
+    """A turn stopped during setup with no request sent: a preflight compression timeout, or
+    route custody refusing the only route (``agent/route_hooks.py``)."""
+    if isinstance(exc, RouteCustodyRefused):
+        return route_custody_refused_result(agent, exc, conversation_history)
+    return _preflight_timeout_result(agent, exc, conversation_history)
+
+
 @dataclass
 class _LoopState:
     """Every local the turn loop threads through the phase helpers in ``agent/turn_*.py``.
@@ -1566,18 +1579,45 @@ def _run_phase(fn, agent, state: _LoopState, **extra):
     return verdict
 
 
+def _start_iteration(agent, s: _LoopState) -> bool:
+    """Open one iteration. ``False`` ends the turn: the loop's own stop, or route custody refusing
+    the route before this request (``agent/turn_route_check.py``)."""
+    if _run_phase(begin_iteration, agent, s).action == "break":
+        return False
+    _run_phase(prepare_iteration, agent, s)
+    return _run_phase(enforce_request_route, agent, s, refund=True).action != "break"
+
+
+def _finish_turn(agent, s: _LoopState) -> dict[str, Any]:
+    """Post-loop finalization and its typed endings: a route custody stop, an exhausted compaction timeout."""
+    result = _finalize_from_state(agent, s)
+    if ROUTE_CUSTODY_REASON in (s._turn_exit_reason, result.get("turn_exit_reason")):
+        result = route_custody_stopped(agent, result)
+    if s._compression_timeout_exhausted:
+        # Reuse the gateway's context-recovery contract: transcript stays intact while
+        # future input can move to a clean session (#98722).
+        result.update(error=_COMPRESSION_TIMEOUT_FINAL_RESPONSE, partial=True, compression_exhausted=True)
+    return result
+
+
 def _run_api_retry_loop(agent, s: _LoopState) -> Optional[dict[str, Any]]:
     """One API call with its retry/recovery loop (guard → build → call → check, error handlers).
 
     Returns a turn result dict when a phase ends the turn, else None once the loop is left
     (success, a restart armed on ``s._retry``, interrupt, or retries exhausted)."""
     from hermes_cli.middleware import RequestBlocked, SdkMiddlewareError
+    attempted = False
     while s.retry_count < s.max_retries:
         _ng = _run_phase(nous_rate_limit_guard, agent, s)
         if _ng.action == "return":
             return _ng.result
         if _ng.action == "break":
             return None
+        # ``_start_iteration`` judged the first attempt. Each retry is a request too (route custody).
+        if attempted and _run_phase(enforce_request_route, agent, s, refund=False).action == "break":
+            s.thinking_spinner = stop_thinking_spinner(agent, s.thinking_spinner)
+            return _finish_turn(agent, s)
+        attempted = True
         try:
             _run_phase(build_api_request, agent, s)
             if _run_phase(perform_api_call, agent, s).action == "break":
@@ -1709,8 +1749,8 @@ def _run_conversation_turn(
             ra=_ra,
             title_user_message=title_user_message,
         )
-    except PreflightCompressionTimedOut as _preflight_timeout_exc:
-        return _preflight_timeout_result(agent, _preflight_timeout_exc, conversation_history)
+    except (PreflightCompressionTimedOut, RouteCustodyRefused) as _turn_start_exc:
+        return _turn_start_stop_result(agent, _turn_start_exc, conversation_history)
     # Voice turns may run on auxiliary.voice_chat: bound after the prompt/row/compaction were settled
     # against the main model, undone in finalize_turn (and run_conversation's finally on early exits).
     from agent.voice_turn_route import begin_voice_turn_route
@@ -1743,9 +1783,8 @@ def _run_conversation_turn(
     if _prelude_action == "return":
         return _prelude_result
     while _prelude_action != "break" and allows_another_model_call(agent, s.api_call_count):
-        if _run_phase(begin_iteration, agent, s).action == "break":
+        if not _start_iteration(agent, s):
             break
-        _run_phase(prepare_iteration, agent, s)
         _run_phase(route_change_offload, agent, s)
         _run_phase(assemble_api_request, agent, s)
         _pg = _run_phase(run_preflight_gate, agent, s)
@@ -1790,12 +1829,7 @@ def _run_conversation_turn(
             if _run_phase(handle_outer_loop_error, agent, s, e=e).action == "break":
                 break
 
-    result = _finalize_from_state(agent, s)
-    if s._compression_timeout_exhausted:
-        # Reuse the gateway's context-recovery contract: transcript stays intact while
-        # future input can move to a clean session (#98722).
-        result.update(error=_COMPRESSION_TIMEOUT_FINAL_RESPONSE, partial=True, compression_exhausted=True)
-    return result
+    return _finish_turn(agent, s)
 
 
 @turn_retry_receipt.turn_scoped
@@ -1867,6 +1901,7 @@ def run_conversation(
             # Every turn exit (early returns included): a machine session stops warming; a chat a
             # person types into keeps its budget of keep-alives while idle (prompt_cache_lifecycle).
             end_turn_prompt_cache_warming(agent)
+            end_route_turn(agent)  # a later compaction in this context is outside the turn (route_custody)
         observation.result = result
     fence_result_reply(result)
     # Joined before settle_held_final so a held transform sees the lead, unless a collapsed partial already ran it.

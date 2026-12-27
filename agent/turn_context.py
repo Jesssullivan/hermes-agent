@@ -30,6 +30,7 @@ from session_rules.voice_transcripts import VOICE_TRANSCRIPT_METADATA_KEY
 from agent.lsp.deferred import forward_to_agent as forward_lsp_verdicts
 from agent.plugin_live_notes import pop_plugin_notices
 from agent.skills_index_delta import stage_skills_index_note
+from agent.route_hooks import begin_turn as begin_route_turn
 from agent.review_signals import memory_review_due
 from agent.stream_diag import turn_trace_mark
 from agent.prompt_refresh import refresh_warm_prompt
@@ -1681,6 +1682,13 @@ def build_turn_context(
     ):
         agent._flush_messages_to_session_db(conversation_history, conversation_history)
 
+    # Route hooks (agent/route_hooks.py), before a pre_llm_call hook or turn-start compaction can send this
+    # turn to the active route: turn_route labels the turn, route_custody judges the serving route. A custody
+    # move changed the route, so auxiliary ``auto`` calls and the turn's prompt must learn it too.
+    if begin_route_turn(agent, messages=messages, turn_id=turn_id):
+        _publish_runtime_main(agent)
+        from agent.conversation_loop import _sync_failover_system_message
+        active_system_prompt = _sync_failover_system_message(agent, None, active_system_prompt)
     # Before turn-start compaction: its summary request quotes recent user turns, this one included,
     # so a vetoed prompt skips it (the turn makes no model call at all).
     _blocks: list[str] = []

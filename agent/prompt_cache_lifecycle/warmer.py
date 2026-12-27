@@ -362,6 +362,9 @@ class PromptCacheWarmer:
         agent = self.agent
         if getattr(agent, "_skip_prompt_cache_warming", False):
             return "the parent agent keeps this prefix warm"
+        from agent.route_hooks import agent_custody_applies
+        if agent_custody_applies(agent):  # a keep-alive is a request no route_custody call would judge
+            return "route custody applies"
         api_mode = getattr(agent, "api_mode", None)
         if api_mode not in WARMABLE_API_MODES:
             return "only Anthropic Messages and Chat Completions requests are warmed"

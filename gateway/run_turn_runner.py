@@ -1659,6 +1659,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             pending_fallback_notice, primary_route = pending_fallback = take_pending_fallback()
             pending_primary_auth = take_pending_primary_auth_failure()
             resolved_model, resolved_route = model, route_snapshot(runtime_kwargs)
+            from agent.route_hooks import take_resolution_entry  # this context's record, never another session's
+            pending_route_entry = take_resolution_entry()
             from gateway.session_api_turn import prepare_api_runtime
             model, runtime_kwargs = prepare_api_runtime(model, runtime_kwargs)
             if policy and policy.model and not pending_fallback_notice:
@@ -1729,6 +1731,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         # Set every turn (None clears it): a cached agent must not keep a login failure that resolved.
         from agent.primary_auth_fallback import attach_primary_auth_failure
         attach_primary_auth_failure(agent, pending_primary_auth)
+        # Every turn: custody re-checks the entry this turn's resolution fell back to, and nothing
+        # when the primary resolved (a cached agent must not keep an earlier turn's record).
+        from agent.route_hooks import bind_resolution_entry
+        bind_resolution_entry(agent, pending_route_entry)
         self._wire_turn_agent_callbacks(agent, turn_route, reasoning_config, stream_delta_cb, interim_cb, want_interim)
         if turn_abandoned(ctx):  # agent_holder[0] is published: a later close interrupts it instead
             raise TurnAbandoned(ctx.session_key)

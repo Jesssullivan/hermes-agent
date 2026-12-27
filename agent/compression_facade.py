@@ -296,7 +296,14 @@ class CompressionFacadeMixin:
         registration = _CommitFenceRegistration(active_fence)
         from agent.message_metadata import data_use_requirement
         from tools.connectors.data_use import bind_session_data_use
+        # Route hooks (agent/route_hooks.py): outside a turn no route scope is bound, so bind this agent and
+        # the transcript for the auxiliary gate, and check custody for the route the summary may ride.
+        from agent.route_hooks import check_out_of_turn_route, enter_compaction_scope, exit_compaction_scope, in_turn
+        outside_turn = not in_turn(self)  # no turn began here, or it ended (agent/route_hooks.py end_turn)
+        route_tokens = enter_compaction_scope(self, messages)
         try:
+            if outside_turn:
+                check_out_of_turn_route(self)
             with fence_registration_lock:
                 fence_stack = vars(self).setdefault("_compression_commit_fence_stack", [])
                 fence_stack.append(registration)
@@ -358,6 +365,7 @@ class CompressionFacadeMixin:
                 else:
                     vars(self).pop("_active_compression_commit_fence", None)
             # Restore whatever the caller had, so a compaction never leaks its tag into the surrounding scope.
+            exit_compaction_scope(route_tokens)
             if token is not None:
                 reset_conversation_context(token)
             if affinity_token is not None:

@@ -42,6 +42,8 @@ class GatewayBackgroundMixin:
             _platform_config_key,
         )
         from run_agent import AIAgent
+        from agent.route_hooks import inherit_route_custody, take_resolution_entry
+        from gateway.route_vision import vision_under_custody
         media_urls = media_urls or []
         media_types = media_types or []
         adapter = self._delivery_adapter_for(source)
@@ -54,6 +56,7 @@ class GatewayBackgroundMixin:
         try:
             user_config = _load_gateway_config()
             model, runtime_kwargs = self._resolve_session_agent_runtime(source=source, user_config=user_config)
+            route_entry, parent_id = take_resolution_entry(), self._route_session_id(source) or task_id  # route custody
             if not runtime_kwargs.get("api_key"):
                 await adapter.send(source.chat_id, t("gateway.background.no_credentials"), metadata=_thread_metadata)
                 return
@@ -74,8 +77,11 @@ class GatewayBackgroundMixin:
                 if (media_types[i] if i < len(media_types) else "").startswith("image/")
             ]
             if image_paths:
-                try:
-                    enriched_prompt = await self._enrich_message_with_vision(prompt, image_paths)
+                try:  # route custody checks a resolution-time entry before an image leaves
+                    enriched_prompt = await vision_under_custody(
+                        lambda: self._enrich_message_with_vision(prompt, image_paths), route_entry,
+                        {**turn_route["runtime"], "model": turn_route["model"]}, session_id=parent_id,
+                        messages=[{"role": "user", "content": prompt}], message_text=prompt, image_paths=image_paths)
                 except Exception as e:
                     logger.warning("Background task vision enrichment failed: %s", e, exc_info=True)
 
@@ -115,6 +121,7 @@ class GatewayBackgroundMixin:
                 # Built outside the turn wiring, so it takes its chat's Daybreak verdicts here.
                 agent.daybreak_surface = self._daybreak_surface(source) is True
                 agent.daybreak = self._load_daybreak(source) is True
+                inherit_route_custody(agent, route_entry, session_id=parent_id)  # re-checked at turn start, with its labels
                 try:
                     return agent.run_conversation(user_message=enriched_prompt, task_id=task_id)
                 finally:

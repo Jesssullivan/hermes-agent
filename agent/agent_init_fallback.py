@@ -59,11 +59,16 @@ def walk_init_fallback_chain(agent, fallback_model, *, primary: Optional[tuple[A
     not build its client). ``primary`` is the ``(provider, model)`` the user chose, for the notice; default
     the agent's current route."""
     from agent.auxiliary_client import resolve_provider_client
+    from agent.route_hooks import bind_resolution_entry, client_base_url, resolution_record, resolution_refuses
     from hermes_cli.fallback_config import pre_agent_fallback_notice
     primary_provider, primary_model = primary or (agent.provider, agent.model)
-    refused = []
-    for index, fb in enumerate(_fallback_entries(fallback_model)):
+    primary_route = {"provider": str(primary_provider or "").strip().lower(), "model": str(primary_model or "")}
+    refused, chain, route_labels = [], _fallback_entries(fallback_model), {}
+    for index, fb in enumerate(chain):
         fb_provider = str(fb["provider"])
+        if resolution_refuses(fb, primary=primary_route, chain=chain, labels_cache=route_labels):
+            refused.append((fb_provider, "refused by route_custody"))  # F3: no turn exists yet
+            continue
         try:
             from hermes_cli.fallback_config import resolve_entry_api_key
             fb_client, fb_model = resolve_provider_client(
@@ -94,6 +99,8 @@ def walk_init_fallback_chain(agent, fallback_model, *, primary: Optional[tuple[A
             return InitFallbackPick(bound=True, index=index)
         agent.provider = agent.requested_provider = fb["provider"]
         agent.model = fb_model or fb["model"]
+        bind_resolution_entry(agent, resolution_record(  # custody re-checks it each turn
+            fb, {"provider": agent.provider, "base_url": client_base_url(fb_client)}, model=agent.model), source="init")
         recompute_init_fallback_api_mode(agent, fb_client, fb)
         return InitFallbackPick(client=fb_client, index=index)
     return InitFallbackPick(refused=tuple(refused))

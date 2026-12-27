@@ -2132,6 +2132,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         session ``/model`` override, disables the fallback chain and fails closed."""
         from run_agent import AIAgent
         from gateway.run import _checkpoint_agent_kwargs, _current_max_iterations, _load_gateway_config, GatewayRunner
+        from agent.route_hooks import ROUTE_ENTRY_KEY, bind_resolution_entry
         from tools.toolsets import _get_platform_tools
         from agent.primary_auth_fallback import attach_primary_auth_failure, failure_for_route
         from gateway.platforms.api_server_request_options import resolve_agent_runtime
@@ -2141,6 +2142,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             requested_provider=requested_provider, route=route, session_model=session_model,
             confirmed_runtime_lock=confirmed_runtime_lock)
         request_reasoning_config, request_service_tier = _request_reasoning_config(model_options), _request_service_tier(model_options)
+        route_entry = runtime_kwargs.pop(ROUTE_ENTRY_KEY, None)  # custody record, bound below (route_hooks)
         user_config = _load_gateway_config()
         enabled_toolsets = sorted(_get_platform_tools(user_config, "api_server"))
         # Same gate the messaging gateway and TUI apply: ``display.interim_assistant_messages``
@@ -2183,6 +2185,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             agent_kwargs["service_tier"] = request_service_tier
         agent = AIAgent(**agent_kwargs)
         attach_primary_auth_failure(agent, failure_for_route(_primary_auth_failure, resolved_route, runtime_kwargs))
+        bind_resolution_entry(agent, route_entry)  # a runtime lock passes no chain; the record still holds
         route_source = (
             "session_model_lock" if confirmed_runtime_lock
             else "session_model_override" if session_override
@@ -2997,8 +3000,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         events = _SessionEventQueue(session_id, run_id)
         queue, _event_payload = events.queue, events.payload
         # Claim ownership inside the request's profile scope before any run-keyed state
-        # exists, so /v1/runs/{id}* control is confined to the starting profile.
-        # See #93689.
+        # exists, so /v1/runs/{id}* control is confined to the starting profile (#93689).
         self._run_owners[run_id] = self._run_idempotency_scope(request)
         self._set_run_status(
             run_id, "queued", session_id=session_id, model=ctx["body"].get("model", self._model_name))
@@ -3496,8 +3498,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         usage = {"input_tokens": getattr(agent, "session_prompt_tokens", 0) or 0,
                  "output_tokens": getattr(agent, "session_completion_tokens", 0) or 0,
                  "total_tokens": getattr(agent, "session_total_tokens", 0) or 0}
-        # Effective session id lets callers track compression-triggered rotations.
-        # (#16938)
+        # Effective session id lets callers track compression-triggered rotations (#16938).
         _eff_sid = getattr(agent, "session_id", session_id)
         if isinstance(_eff_sid, str) and _eff_sid:
             result["session_id"] = _eff_sid

@@ -1222,6 +1222,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
                     service_tier=self.service_tier,
                     request_overrides=turn_route.get("request_overrides"),
                     **{kw: getattr(self, attr) for kw, attr in _BG_PROVIDER_KWARGS.items()})
+                self._bind_side_route(bg_agent)
                 # Silence raw spinner; route thinking through TUI widget when no foreground agent is active.
                 bg_agent._print_fn = lambda *_a, **_kw: None
 
@@ -1385,7 +1386,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         def produce():
             from agent.side_question import answer_side_question
             return answer_side_question(
-                question, history_snapshot, parent_agent=parent_agent, main_runtime=main_runtime)
+                question, history_snapshot, parent_agent=parent_agent, main_runtime=main_runtime, route=self._side_route())
 
         self._side_worker(produce, name="btw-side-question", fail_label="/btw",
                           header_lines=[f"  {_t('btw.header', preview=preview)}"],

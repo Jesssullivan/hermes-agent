@@ -1556,10 +1556,16 @@ def resolve_runtime_with_fallback(config: Optional[dict[str, Any]], *, requested
             raise AuthError(f"No usable credentials for provider '{provider}'.", provider=provider, code="missing_credentials")
         return primary, None
     except AuthError as primary_exc:
-        for entry in get_fallback_chain(config):
+        from agent.route_hooks import resolution_refuses
+        chain, route_labels = get_fallback_chain(config), {}
+        primary_route = {"provider": str(requested or "").strip().lower(), "model": str(target_model or "").strip()}
+        for entry in chain:
             provider = (entry.get("provider") or "").strip().lower()
             model = (entry.get("model") or "").strip()
             if not provider or not model:
+                continue
+            # turn_route and route_custody (agent/route_hooks.py): a gate may refuse this entry before any turn exists.
+            if resolution_refuses(entry, primary=primary_route, chain=chain, labels_cache=route_labels):
                 continue
             try:
                 runtime = resolve_runtime_provider(**fallback_entry_runtime_kwargs(entry))
