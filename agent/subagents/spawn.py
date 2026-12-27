@@ -245,6 +245,7 @@ def _build_child_agent(
     subagent_id: Optional[str] = None,
     session_id: Optional[str] = None,
     expect_endpoint: Optional[tuple] = None,  # endpoint_identity it first ran on; a different one refuses
+    override_route_entry: Optional[dict[str, Any]] = None,  # custody record of a fallback route (agent/route_hooks.py)
 ):
     """Build (don't run) a child AIAgent on the main thread. override_* (from delegation config) replace parent
     inheritance so children can run on a different provider:model pair. ``profile_home`` builds (and later runs,
@@ -378,7 +379,7 @@ def _build_child_agent(
     # reference), and no parent teardown can close it out from under a background child (#81267).
     child_session_ref["session_id"] = getattr(child, "session_id", "") or ""
     child._progress_identity_ref = child_session_ref
-    inherit_child_route_custody(child, route_record, parent_agent)
+    inherit_child_route_custody(child, override_route_entry or route_record, parent_agent)
     child._delegate_depth, child._delegate_role = child_depth, effective_role  # post-degrade role
     # Plugins see one conversation per delegation tree.
     from agent.prompt_cache_scope import conversation_id, sibling_cache_scope
@@ -550,6 +551,7 @@ def _credential_overrides(creds: dict[str, Any], routing_cfg: dict[str, Any]) ->
         "override_acp_args": creds.get("args"),
         "override_service_tier": creds.get("service_tier"),
         "routing_cfg": routing_cfg,
+        **({"override_route_entry": creds["route_entry"]} if creds.get("route_entry") else {}),
     }
 
 

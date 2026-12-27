@@ -92,10 +92,13 @@ def _agent_provider_refusal(agent: Any) -> Optional[str]:
     provider, codex app-server, a client declaring ``SUPPORTS_HERMES_TOOL_CALLS = False``)
     runs its own tools on the remote side, which no client-side drop can stop."""
     from agent.background_review import _parent_can_emit_tool_calls
+    from agent.route_hooks import agent_custody_applies
     from hermes_cli.runtime_provider_backends import _is_external_process_provider
 
     if agent.provider == "moa":
         return "moa"
+    if agent_custody_applies(agent):  # the request starts no turn, so no gate call judges its route
+        return "route_custody"
     if (
         str(agent.base_url or "").lower().startswith(("acp://", "acp+tcp://"))
         or agent.api_mode == "codex_app_server"

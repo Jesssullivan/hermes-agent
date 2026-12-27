@@ -208,7 +208,7 @@ def _profile_route(home: Path) -> TaskRoute:
     from hermes_cli.config import load_config_readonly
     from hermes_cli.runtime_provider import resolve_runtime_with_fallback
     from hermes_constants import resolve_reasoning_config
-    from agent.subagents.config import ResolvedReasoning, _credential_bundle, _require_pinned_command
+    from agent.subagents.config import ResolvedReasoning, _credential_bundle, _require_pinned_command, with_route_entry
     _refuse_under_worker_snapshot(home)
     with delegated_profile_scope(home):
         cfg = load_config_readonly() or {}
@@ -227,11 +227,11 @@ def _profile_route(home: Path) -> TaskRoute:
     _require_pinned_command(
         rt.get("command"), f"Profile at {home} is pinned to the '{rt.get('command')}' command, which was not "
         f"found on PATH. Install it or route this task elsewhere.")
-    creds = _credential_bundle(
+    creds = with_route_entry(_credential_bundle(
         model, provider, rt.get("base_url"),
         rt.get("api_key") or "no-key-required", rt.get("api_mode"), dict(rt.get("request_overrides") or {}),
         command=rt.get("command"), args=list(rt.get("args") or []),
-    )
+    ), backup, rt)
     return TaskRoute(creds, {"fallback_providers": fallback},
                      ResolvedReasoning(resolve_reasoning_config(cfg, model or "")), home)
 

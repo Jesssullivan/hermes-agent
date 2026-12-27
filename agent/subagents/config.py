@@ -535,7 +535,15 @@ def _runtime_provider_credentials(v: dict, explicit_request_overrides, explicit_
 
     if explicit_base_url and not backup:
         _apply_primary_endpoint(named, v)
-    return named
+    return with_route_entry(named, backup, runtime)
+
+
+def with_route_entry(creds: dict, backup: Optional[dict], runtime: dict) -> dict:
+    """*creds* with the custody record of the fallback entry its route came from, so the child's turn start
+    judges that entry (agent/route_hooks.py). Unchanged on a primary route and with no custody in use."""
+    from agent.route_hooks import custody_applies, resolution_record  # health: allow PLC0415 -- keep startup lazy
+    record = resolution_record(backup, runtime) if backup else None
+    return {**creds, "route_entry": record} if record is not None and custody_applies(record) else creds
 
 
 def _apply_primary_endpoint(named: dict, values: dict) -> None:
