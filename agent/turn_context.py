@@ -30,6 +30,7 @@ from session_rules.voice_transcripts import VOICE_TRANSCRIPT_METADATA_KEY
 from agent.lsp.deferred import forward_to_agent as forward_lsp_verdicts
 from agent.plugin_live_notes import pop_plugin_notices
 from agent.skills_index_delta import stage_skills_index_note
+from agent.fallback_cooldown import hold_walled_primary
 from agent.route_hooks import begin_turn as begin_route_turn
 from agent.review_signals import memory_review_due
 from agent.stream_diag import turn_trace_mark
@@ -1689,6 +1690,12 @@ def build_turn_context(
         _publish_runtime_main(agent)
         from agent.conversation_loop import _sync_failover_system_message
         active_system_prompt = _sync_failover_system_message(agent, None, active_system_prompt)
+    # After the labels, so the custody skip judges this turn. The cached prompt was built for the
+    # primary, and the walk rewrote its model and provider lines.
+    if hold_walled_primary(agent):
+        from agent.conversation_loop import _sync_failover_system_message
+        active_system_prompt = _sync_failover_system_message(agent, None, active_system_prompt)
+        _publish_runtime_main(agent)
     # Before turn-start compaction: its summary request quotes recent user turns, this one included,
     # so a vetoed prompt skips it (the turn makes no model call at all).
     _blocks: list[str] = []
