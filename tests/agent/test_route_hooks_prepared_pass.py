@@ -148,6 +148,13 @@ class TestNoPassWhileCustodyApplies:
         route_hooks.bind_resolution_entry(agent, REQUIRED)
         assert compressor.prepared_compaction._blocked(agent, compressor, "turn-end")
 
+    def test_a_marked_main_route_with_no_hook_loaded(self, hooks, monkeypatch):
+        agent = _NearTrigger(near_from_start=True).agent
+        compressor = agent.context_compressor
+        assert not compressor.prepared_compaction._blocked(agent, compressor, "turn-end")
+        monkeypatch.setattr(route_hooks, "_main_route_marker", lambda: ("openrouter", True))
+        assert not hooks and compressor.prepared_compaction._blocked(agent, compressor, "turn-end")
+
 
 @pytest.mark.parametrize("near_from_start, origin", [(False, "turn-end"), (True, "tool-batch")])
 def test_with_no_custody_the_pass_runs_as_before(hooks, near_from_start, origin):
