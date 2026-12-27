@@ -172,6 +172,34 @@ async def test_input_that_arrives_while_the_job_waits_for_a_slot_cancels_it(make
     assert runner.compacted == []
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gated", [True, False], ids=["gate loaded", "no gate"])
+@pytest.mark.parametrize("path", ["tick", "eviction"])
+@pytest.mark.parametrize("trigger", ["idle", "cache_expiry"])
+async def test_no_background_summary_leaves_while_route_custody_applies(make_runner, monkeypatch, trigger, path, gated):
+    """This compaction runs outside a turn, where an unmarked main route is sent the older rows with no
+    ``route_custody`` call. With a gate loaded none starts, from the tick or from an eviction."""
+    from hermes_cli.plugins import PluginManager
+
+    plugins = PluginManager()
+    plugins._discovered = True
+    if gated:
+        plugins._hooks["route_custody"] = [lambda **_kw: {"action": "skip"}]
+    monkeypatch.setattr("hermes_cli.plugins.get_plugin_manager", lambda: plugins)
+    agent = _idle_agent("s1", idle_after=120 if trigger == "idle" else 0)
+    if trigger == "cache_expiry":
+        agent._prompt_cache_warmer = SimpleNamespace(claim_edge=lambda *, releasing=False: "compact")
+    runner = make_runner(agent)
+
+    if path == "tick":
+        await _scan(runner)
+    else:
+        runner._agent_cache.clear()
+        await runner._compact_then_release_job(KEY, agent)
+
+    assert runner.compacted == ([] if gated else [("s1", trigger)])
+
+
 def test_a_channel_override_sets_or_disables_the_idle_policy_for_that_channel_only():
     from gateway.run import GatewayRunner
 

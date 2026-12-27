@@ -72,6 +72,16 @@ class _Authority:
         return session_id
 
 
+@pytest.fixture(autouse=True)
+def _no_plugins(monkeypatch):
+    """An empty plugin manager: a real discovery in each test's fresh home outlasts the waits below."""
+    from hermes_cli.plugins import PluginManager
+
+    plugins = PluginManager()
+    plugins._discovered = True
+    monkeypatch.setattr("hermes_cli.plugins.get_plugin_manager", lambda: plugins)
+
+
 @pytest.fixture
 def make_runner(monkeypatch):
     from gateway.run import GatewayRunner

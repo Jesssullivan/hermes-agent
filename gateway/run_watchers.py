@@ -205,10 +205,15 @@ class GatewaySessionWatchersMixin(GatewayAutoResumeMixin):
         """The compaction runs on a temporary agent and evicts the cached one, so the next turn starts
         on the compacted history with a cold cache; nothing is sent until that next user message. An
         ``offload`` claim (the cache is over, nothing compacted it) instead runs the cold prune on the
-        stored transcript through the live agent, which commits it to the session store."""
+        stored transcript through the live agent, which commits it to the session store. No summary runs
+        while route custody applies: the next turn's own limits decide, after its gate call."""
         from agent.prompt_cache_lifecycle import TRIGGER
+        from agent.route_hooks import agent_custody_applies
         from agent.conversation_compression_manual import MIN_MESSAGES, CompressRequest
         if self._is_session_running(key):
+            return
+        if action != "offload" and await asyncio.to_thread(agent_custody_applies, live_agent):
+            logger.debug("Background compaction skipped (route custody applies): session=%s", key)
             return
         history = await self.async_session_store.load_transcript(entry.session_id)
         if len(history or ()) < MIN_MESSAGES or self._is_session_running(key):

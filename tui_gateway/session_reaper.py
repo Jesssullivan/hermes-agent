@@ -695,15 +695,18 @@ def _offload_expired_cache(sid: str, session: dict) -> None:
 def _compact_before_cache_expiry(sid: str, session: dict, action: str = "compact") -> None:
     """Run the claimed cache-edge *action* on *session*: ``offload`` (step 3) or ``compact`` at the end
     of its keep-alive budget (step 2). Nothing is sent afterwards: the next user message starts the
-    compacted chat's cache (and its keep-alives)."""
+    compacted chat's cache (and its keep-alives). No summary runs while route custody applies."""
     from agent.conversation_compression import finalize_context_engine_compression_notification
     from agent.manual_compression_feedback import summarize_manual_compression
     from agent.prompt_cache_lifecycle import TRIGGER
+    from agent.route_hooks import agent_custody_applies
     agent = session["agent"]
     if action == "offload":
         _offload_expired_cache(sid, session)
         return
     with _session_profile_runtime_scope(session), _manual_compress_turn(sid, session):
+        if agent_custody_applies(agent):  # the next turn's own limits decide, after its gate call
+            return
         with session["history_lock"]:
             before, version = list(session.get("history", [])), int(session.get("history_version", 0))
         try:

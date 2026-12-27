@@ -7,6 +7,17 @@ import threading
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def hooks(monkeypatch):
+    """An empty plugin manager: a real discovery in each test's fresh home outlasts the waits below."""
+    from hermes_cli.plugins import PluginManager
+
+    plugins = PluginManager()
+    plugins._discovered = True
+    monkeypatch.setattr("hermes_cli.plugins.get_plugin_manager", lambda: plugins)
+    return plugins._hooks
+
+
 @pytest.fixture
 def server(monkeypatch):
     from tui_gateway import server as srv
@@ -62,6 +73,26 @@ def test_idle_due_session_compacts_with_the_cache_expiry_trigger_and_running_one
     assert [(c["trigger"], c["force"]) for c in idle_agent.calls] == [("cache_expiry", False)]
     assert len(idle["history"]) == 2 and idle["history_version"] == 4
     assert idle["running"] is False  # the busy claim is released for the next prompt
+
+
+@pytest.mark.parametrize("release", [False, True], ids=["ticker", "reaper"])
+def test_no_summary_leaves_while_route_custody_applies(server, hooks, monkeypatch, release):
+    """The compaction runs outside a turn, so no ``route_custody`` call judges an unmarked main route."""
+    hooks["route_custody"] = [lambda **_kw: {"action": "skip"}]
+    closed = []
+    monkeypatch.setattr(server, "_close_session_by_id", lambda sid, **kw: closed.append(sid))
+    agent = _Agent()
+    session = _session(agent)
+    monkeypatch.setattr(server, "_sessions", {"s": session})
+
+    jobs = ([server._compact_then_close("s", session, end_reason="idle_timeout")] if release
+            else server._cache_expiry_tick())
+    for job in jobs:
+        job.result(timeout=60)
+
+    assert len(jobs) == 1 and agent._prompt_cache_warmer.claims == [release]
+    assert agent.calls == [] and len(session["history"]) == 8 and session["running"] is False
+    assert closed == (["s"] if release else [])
 
 
 def test_a_slow_summary_does_not_delay_another_due_session_and_is_never_run_twice(server, monkeypatch):
