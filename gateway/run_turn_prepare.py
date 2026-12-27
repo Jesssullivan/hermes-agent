@@ -322,8 +322,9 @@ class GatewayTurnPrepareMixin:
         from hermes_cli.runtime_provider import _get_model_config
         from gateway.session_policy import policy_for_source
         # Every exit path starts clean: a stale notice must never attach to another session's next
-        # turn (#74349). Set again below only when THIS resolution fell back. The custody record lives
-        # in this context, not on the runner: concurrent sessions resolve in their own copied contexts.
+        # turn (#74349). Set again below only when THIS resolution fell back.
+        # The custody record lives in this context, not on the runner: concurrent sessions resolve in
+        # their own copied contexts.
         from agent.primary_auth_fallback import set_pending_fallback, set_pending_primary_auth_failure
         from agent.route_hooks import ROUTE_ENTRY_KEY, resolving_session, stash_resolution_entry
         if record_notice:

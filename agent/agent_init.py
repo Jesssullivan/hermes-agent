@@ -994,7 +994,8 @@ def _load_tools(agent, enabled_toolsets, disabled_toolsets):
         enabled_toolsets=enabled_toolsets, disabled_toolsets=disabled_toolsets, quiet_mode=agent.quiet_mode) or [])
     agent.valid_tool_names = {tool["function"]["name"] for tool in agent.tools} if agent.tools else set()
     # Kanban guidance is session-static for the dispatcher-owned worker only. Profiles may
-    # expose kanban_show interactively, and children/cron runs inherit the env var, without owning a task.
+    # expose kanban_show interactively, and children/cron runs inherit the env var, without
+    # owning a task.
     from agent.delegation_context import owned_kanban_task
     from agent.prompt_builder import KANBAN_GUIDANCE
     agent._kanban_worker_guidance = (
@@ -1358,7 +1359,8 @@ def _parse_compression_config(agent, _agent_cfg) -> CompressionSettings:
         protect_first=protect_first,
         abort_on_summary_failure=_cfg_flag(cfg, "abort_on_summary_failure", False),
         main_model_fallback=is_truthy_value(cfg.get("main_model_fallback"), default=True),
-        # Per-model threshold overrides (substring match on the model name, longest wins); {} = global threshold.
+        # Per-model threshold overrides: keys substring-matched against the model name
+        # (longest match wins); {} = global threshold for all models.
         model_thresholds={
             str(k): float(v) for k, v in _cfg_dict(cfg, "model_thresholds").items()
             if isinstance(v, (int, float)) and not isinstance(v, bool)

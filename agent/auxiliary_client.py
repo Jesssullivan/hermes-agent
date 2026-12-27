@@ -4078,9 +4078,21 @@ def _try_main_agent_model_fallback(
     return client, resolved_model or main_model, f"main-agent({main_provider})"
 
 
-# ── Context-window screening for runtime fallback chains (issue #52392) ── A reachable candidate too small
-# for the compression task errors out instead of continuing. The helpers below screen each candidate by its
-# effective context window. ``None`` from ``get_model_context_length`` passes: such a model is not proven small.
+# Context-window screening for runtime fallback chains: the startup feasibility check filters
+# too-small aux models; runtime chains must too, or compression stops at a reachable-but-too-small
+# candidate. ``None`` (unknown) passes through.
+
+# ── Context-window screening for runtime fallback chains (issue #52392) ── When the runtime auxiliary
+# fallback chain selects a candidate that is reachable but has a context window smaller than the compression
+# task requires, the call errors out instead of continuing to the next, viable candidate. The startup
+# feasibility check in ``agent.conversation_compression.check_compression_model_feasibility`` already
+# filters too-small auxiliary models at startup, but the runtime fallback chain
+# (``_try_configured_fallback_chain`` and ``_try_main_fallback_chain``) does not apply the same filter, so
+# compression can stop at the first alive door even if the room behind it is too small. The helpers below
+# screen each candidate by its effective context window before it is returned. ``None`` results from
+# ``get_model_context_length`` are passed through (we cannot prove a model is too small, so we do not block
+# it). This preserves the existing fallback surface for unrecognised/custom models while closing the gap on
+# the well-known ones.
 def _task_minimum_context_length(task: Optional[str]) -> Optional[int]:
     """Minimum context length for an auxiliary task; None = no floor (only ``compression`` has one)."""
     return MINIMUM_CONTEXT_LENGTH if task == "compression" else None
@@ -5745,7 +5757,9 @@ def _get_cached_client(
     Async clients bind to the loop they were created on, so every async hit validates the cached
     loop is the current, open loop; stale entries are replaced in place (bounded, no cross-loop reuse).
 
-    One entry per provider config keeps the cache bounded: recycled gateway workers once exhausted fds (#10200).
+    This keeps cache size bounded to one entry per unique provider config, preventing the fd-exhaustion that
+    previously occurred in long-running gateways where recycled worker threads created unbounded entries
+    (#10200).
     """
     # A bare llama.cpp alias keys on the live local endpoint: a restarted server (new port/key)
     # must not be served the old client, and a stopped one resolves to nothing, not a cloud client.
@@ -5771,7 +5785,9 @@ def _get_cached_client(
             )
             if loop_ok:
                 hit = cached_client, _compat_model(cached_client, model, cached_default)
-            else:  # Stale async entry: evict. Only a closed owner loop may be awaited; a live foreign one stays neutered.
+            else:
+                # Stale async entry — evict. Only a closed owner loop may be awaited here; a live
+                # foreign loop stays force-neutered.
                 _close_cached_client(cached_client, close_async=cached_loop is not None and cached_loop.is_closed())
                 del _client_cache[cache_key]
     if hit is not None and _normalize_aux_provider(provider) == "auto":  # route_custody (F12): any spelling of auto, judged as its walk judged it
@@ -7147,7 +7163,8 @@ def _resolve_call_client(
             task=task)
         effective_provider = _effective_provider_for_client(client, resolved_provider)
         if client is None:
-            # Explicit provider, no credentials: honor the task fallback_chain (OAuth / pool auth) before raising.
+            # Explicit provider with no credentials: honor the task fallback_chain before
+            # raising (fallback entries may use OAuth / credential-pool auth).
             _explicit = (resolved_provider or "").strip().lower()
             if _explicit and _explicit not in {"auto", "openrouter", "custom"}:
                 fb_client, fb_model, fb_label = _try_configured_fallback_for_unavailable_client(
@@ -7162,7 +7179,8 @@ def _resolve_call_client(
                         fb_client, fb_model or "", is_vision=(task == "vision"))
                 resolved_provider = fb_label or resolved_provider
                 effective_provider = resolved_provider
-            # Auto/custom, no credentials: the full auto chain (main model first), model=None per provider default.
+            # Auto/custom with no credentials: walk the full auto chain (not just OpenRouter).
+            # model=None so each provider uses its own default.
             if client is None and not resolved_base_url:
                 refuse_auto_rescue_off_main(task, resolved_provider)
                 logger.info("Auxiliary %s: provider %s unavailable, trying auto-detection chain",

@@ -1987,8 +1987,8 @@ def _final_response_from_result(result: dict, job_id: str, job_name: str, AIAgen
     # interrupt), do not silently mark the job as successful. run_agent populates
     # `failed=True`/`completed=False` on these paths and may put the error into `final_response`, which
     # would otherwise be delivered as if it were the agent's reply and the job's `last_status` set to "ok".
-    # Raise so the except handler below builds the proper failure tuple (issue #17855); an
-    # on_routes_exhausted reply (agent/route_hooks.py) is the copy that handler delivers.
+    # Raise so the except handler below builds the proper failure tuple. (issue #17855)
+    # An on_routes_exhausted reply (agent/route_hooks.py) is the copy that handler delivers.
     turn_exit_reason = str(result.get("turn_exit_reason") or "")
     final_response_text = (result.get("final_response") or "").strip()
     max_iteration_summary = is_max_iteration_handoff(result)
@@ -3354,7 +3354,8 @@ def _wait_for_external_cron_worker_body(
                 reap_terminal_worker_in_background(process)
                 return True
         # The worker can commit its terminal row and exit between the first
-        # read and wait(). Re-read the exact attempt before declaring that it died without terminalizing.
+        # read and wait(). Re-read the exact attempt before declaring that
+        # it died without terminalizing.
         current = get_execution(execution_id)
         if current and current.get("status") in FIRER_FINISHED_STATES:
             return True
@@ -3562,7 +3563,8 @@ def _launch_external_cron_worker(job: dict) -> bool:
 
     # Same window the dead-owner recovery ledger grants a pending handoff: a cold
     # worker start (imports + secret hydration) measures ~10-12s in the field, and
-    # a dispatch deadline shorter than the adoption grace made the two guards around one handoff disagree.
+    # a dispatch deadline shorter than the adoption grace made the two guards
+    # around one handoff disagree.
     deadline = time.monotonic() + HANDOFF_ADOPTION_GRACE_SECONDS
     while time.monotonic() < deadline:
         if ack_path.exists():

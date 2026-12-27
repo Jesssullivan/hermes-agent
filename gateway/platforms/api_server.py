@@ -3000,7 +3000,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         events = _SessionEventQueue(session_id, run_id)
         queue, _event_payload = events.queue, events.payload
         # Claim ownership inside the request's profile scope before any run-keyed state
-        # exists, so /v1/runs/{id}* control is confined to the starting profile (#93689).
+        # exists, so /v1/runs/{id}* control is confined to the starting profile.
+        # See #93689.
         self._run_owners[run_id] = self._run_idempotency_scope(request)
         self._set_run_status(
             run_id, "queued", session_id=session_id, model=ctx["body"].get("model", self._model_name))
@@ -3498,7 +3499,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         usage = {"input_tokens": getattr(agent, "session_prompt_tokens", 0) or 0,
                  "output_tokens": getattr(agent, "session_completion_tokens", 0) or 0,
                  "total_tokens": getattr(agent, "session_total_tokens", 0) or 0}
-        # Effective session id lets callers track compression-triggered rotations (#16938).
+        # Effective session id lets callers track compression-triggered rotations.
+        # (#16938)
         _eff_sid = getattr(agent, "session_id", session_id)
         if isinstance(_eff_sid, str) and _eff_sid:
             result["session_id"] = _eff_sid

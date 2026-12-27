@@ -3674,8 +3674,9 @@ Write only the summary body. Do not include any preamble or prefix."""
                 "summary_model=%s main_model=%s base_url=%s err=%s",
                 self.provider or "auto", self.summary_model or "(main)", self.model, self.base_url or "default", e,
             )
-        # A distinct summary model gets ONE main-model retry (unless compression.main_model_fallback is false): a specific
-        # reason for known transient classes, else a best-effort "failed" retry — losing N turns is worse than one more attempt.
+        # A distinct summary model gets ONE main-model retry: a specific reason for known transient classes,
+        # else a best-effort "failed" retry — losing N turns is worse than one extra summary attempt.
+        # ``compression.main_model_fallback: false`` turns that retry off.
         # ``provider: auto`` resolves a model per call WITHOUT setting ``summary_model``; use the model the
         # aux lane actually resolved so an auto route that keeps returning empty content (a proxy channel
         # answering 200 with no body) is abandoned for the main model instead of retried forever (#116472).

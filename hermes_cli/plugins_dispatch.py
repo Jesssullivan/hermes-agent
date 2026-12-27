@@ -68,8 +68,9 @@ _HOOK_CALL_IDENTITY_FIELDS: dict[str, tuple[str, ...]] = {
     "turn_route": ("call_id",), "route_custody": ("call_id",), "on_routes_exhausted": ("call_id",),
 }
 
-# Policy hooks: timeout / still-running must fail closed (block the tool, refuse the route). A failed
-# turn_route leaves the turn's labels unknown, and custody then refuses every candidate it would judge.
+# Policy hooks: timeout / still-running must fail closed (block the tool).
+# route_custody refuses the route. A failed turn_route leaves the turn's labels unknown, and custody then
+# refuses every candidate it would judge.
 _HOOK_TIMEOUT_FAIL_CLOSED_HOOKS: set[str] = {"pre_tool_call", "route_custody", "turn_route"}
 # Documented parent-thread serialization contract — never run on a timeout worker (hooks.md).
 _HOOK_CALLER_THREAD_HOOKS: set[str] = {"subagent_stop", "llm_http_response"}

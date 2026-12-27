@@ -826,8 +826,10 @@ def resolve_compression_fallback_route() -> Optional[dict]:
             continue
         provider = str(entry.get("provider") or "").strip()
         model = str(entry.get("model") or "").strip()
-        # Both name a route (the aux client's own walk applies the same rule); route_custody (F3) may refuse it.
-        if not provider or not model or auxiliary_refuses(entry, task="compression", failed_provider=""):
+        # Both are required to name a route. _resolve_fallback_entry applies
+        # the same rule when the aux client walks this chain itself.
+        if not provider or not model or auxiliary_refuses(  # route_custody (F3)
+                entry, task="compression", failed_provider=""):
             continue
         try:
             api_key = _fallback_entry_api_key(entry)
@@ -1555,7 +1557,8 @@ def _adopt_live_compression_child(
     recovered = loader(session_db, child_session_id)
     if not (isinstance(recovered, list) and recovered):
         return None
-    # Revalidate after loading: the tip may have rotated or a competing continuation may have appeared between the two reads.
+    # Revalidate after loading: the tip may have rotated or a competing
+    # continuation may have appeared between the two DB reads.
     confirmed = resolver(session_db, parent_session_id)
     if not confirmed or str(confirmed) != child_session_id:
         return None
@@ -1565,7 +1568,8 @@ def _adopt_live_compression_child(
     carry_session_route_state(agent, parent_session_id)
     _hand_off_session_segment(parent_session_id, child_session_id)
     agent._session_db_created = True
-    # The turn skips restore/rebuild while this slot is set, so it may hold only the child's own prompt, and only when that prompt matches the current runtime (otherwise None -> rebuild).
+    # The turn skips restore/rebuild while this slot is set, so it may hold only the child's own
+    # prompt, and only when that prompt matches the current runtime (otherwise None -> rebuild).
     # Turn-start adoption runs before _restore_primary_runtime on purpose; a reject here is re-checked by the normal restore.
     from agent.conversation_loop import _stored_prompt_matches_runtime
     child_prompt = child.get("system_prompt")
@@ -3057,10 +3061,11 @@ def _salvage_or_refuse_grown_transcript(
 
 
 def _carry_session_state_to_child(agent: Any, old_session_id: str, old_title: Any) -> None:
-    """Migrate /goal, /heartbeat, /loop state, rejected-thinking fingerprints, route-hook labels and the title from the
-    parent to the child. Each lookup is a flat per-session read with no parent walk, so state would silently die at the
-    boundary. The title is carried unchanged (renumbering per rotation made one session look like many); its provenance
-    is read BEFORE the transfer clears the ancestor's row, then restored so an inherited auto-title stays upgradeable."""
+    """Migrate /goal, /heartbeat, /loop state, rejected-thinking fingerprints and the title from the parent to the child.
+    Each lookup is a flat per-session read with no parent walk, so state would silently die at the boundary. The title
+    is carried unchanged (renumbering per rotation made one session look like many); its provenance is read BEFORE the
+    transfer clears the ancestor's row, then restored so an inherited auto-title stays upgradeable.
+    """
     # /goal, /heartbeat, /loop: carried locally, or atomically by the owner on a RuntimeSessionStore.
     from agent.compression_automation import carry_compression_automation
     carry_compression_automation(agent, old_session_id)
