@@ -1355,6 +1355,7 @@ def register(ctx):
 - **A text slot with no model.** A text slot that names no model is judged with an empty model, and its client may then send the provider's default. A gate that decides by model sees no model there.
 - **Transport retries.** One API request can reach the wire more than once: an SDK retry or a stream reconnect inside `_interruptible_api_call` sends the same payload on the same route, and the check before that request covers them.
 - **Prompt-cache keep-alives.** A keep-alive replays the last request on a timer, with no gate call. So none is sent while a route hook is loaded or `route_custody` marks the route.
+- **Prepared compaction summaries.** `compression.prepare_ahead` writes a summary in the background, with no gate call. So no pass starts while a route hook is loaded or `route_custody` marks the route, before a tool batch or at turn end. Compaction then writes its summary when it runs.
 - **A Copilot host only the token exchange names.** The Copilot provider is a plugin outside this repository. A `copilot` mark covers the API host of each plan, not another host an exchange returned.
 - **The Codex app server.** A `codex_app_server` turn runs in its own process, so it is judged at turn start and not before each of that process's requests.
 - **A MoA aggregator call.** `F13` judges each reference slot before its call (phase `moa`). The aggregator call gets no `moa` check.

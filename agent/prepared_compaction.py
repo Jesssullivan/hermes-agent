@@ -61,6 +61,7 @@ from typing import Any, Callable, Optional
 from agent.conversation_compression_deadline import CompressionClock, request_exceeds_model_window
 from agent.model_metadata import estimate_messages_tokens_rough
 from agent.native_compaction import native_compaction_enabled
+from agent.route_hooks import agent_custody_applies
 from persistence.core.errors import PersistenceError
 from persistence.workers.vocabulary import PREPARED_SUMMARY_MODEL_CONFIG_KEY
 
@@ -688,6 +689,8 @@ class PreparedCompaction:
             return True  # another path owns compaction, or history is rewritten every turn
         if self._needs_provider_context or _blocked_for_platform(agent, origin):
             return True
+        if agent_custody_applies(agent):
+            return True  # a pass sends the older rows with no route_custody call (agent/route_hooks.py)
         if (
             compressor.awaiting_real_usage_after_compression
             or compressor._fallback_compression_streak >= 2
