@@ -73,6 +73,9 @@ def _stand_in_parent(runner: Any, db: Any, record: dict[str, Any], source: Any, 
                      quiet_mode=True, verbose_logging=False, session_id=route["session_id"], platform="gateway",
                      gateway_session_key=route["session_key"] or None, skip_memory=True, skip_context_files=True,
                      session_db=db, enabled_toolsets=record.get("toolsets") or None)
+    # The continued child inherits this parent's route: custody re-checks a resolution-time fallback entry on it.
+    from agent.route_hooks import bind_resolution_entry, take_resolution_entry
+    bind_resolution_entry(parent, take_resolution_entry())
     parent._end_session_on_close = False
     parent._oneshot_session = False  # a background continue, never the joined one-shot variant
     return parent
